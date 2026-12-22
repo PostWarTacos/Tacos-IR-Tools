@@ -1,83 +1,48 @@
-﻿<#
-==============================================================================
-SCRIPT:       MultiStringSearch.ps1
-PURPOSE:      Fast, multi-threaded, findstr-style string search across a tree.
-DESCRIPTION:  Enumerates files under a target folder and searches each for a
-              case-insensitive literal string or regex. Text files are read
-              line by line (UTF-8 with BOM detection). Binary files are scanned
-              in 1 MB overlapping chunks as ISO-8859-1 (raw ASCII) and UTF-16LE
-              at both byte alignments, so wide strings are found.
-INPUT:        Read-Host prompts:
-                - Search string    (case-insensitive, required)
-                - Folder to scan   (default C:\IR\KAPES)
-                - CSV output path  (default C:\IR\findstr_matches_<term>.csv,
-                                    'none' = emit objects to the pipeline)
-              Behavior switches are set in the VARIABLE BLOCK.
-OUTPUT:       CSV (FullName, MatchType, Location, LineOrByte, MatchedText).
-              Location is a line number (text) or hex byte offset (binary).
-NOTES:        Read-only. Files opened with shared access. Reparse points are
-              skipped by default. Console [MATCH] output is capped by
-              $MaxConsoleHits; all matches are still exported.
-==============================================================================
-#>
-
 # ==============================================================================
 # VARIABLE BLOCK
 # Configure default directories, matching behavior, binary handling, and thread
 # count, then prompt for the search string and path overrides via Read-Host.
 # ==============================================================================
-#region VARIABLE BLOCK
-$DefaultSearchRoot = "C:\IR\KAPES"
-$DefaultOutputDir  = "C:\IR"
+function Read-Default {
+    param([string]$Prompt, $Default)
+    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
+    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
+    if ($Default -is [int])  { return [int]$r }
+    return $r
+}
 
-$FileFilter          = "*"      # File wildcard filter (e.g., "*", "*.csv", "*.txt")
-$UseRegex            = $false   # $false = literal substring (/c:); $true = regex (/r)
-$SkipBinaryFiles     = $false   # $true = skip binary files (/p); $false = scan ASCII + UTF-16LE in binaries
-$MaxHitsPerFile      = 0        # 0 = all hits per file; set to 1 for filename-level discovery (/m)
-$MaxConsoleHits      = 200      # Cap live console [MATCH] lines to prevent terminal scroll lag (0 = unlimited)
-$ContextSnippetChars = 240      # Maximum snippet length saved per match for readable console/CSV rows
-$MaxThreads          = [Environment]::ProcessorCount
-$SkipReparsePoints   = $true    # Skip NTFS junctions/symlinks to prevent recursion loops
-$MaxFileSizeMB       = 0        # 0 = no limit; set > 0 to skip files larger than N MB
+$DefaultInputDir = 'E:\IR\KAPES'
+$DefaultOutDir   = 'E:\IR\out'
 
-# Prompt for the search string (required)
 $SearchString = [string](Read-Host "Enter search string (case-insensitive)")
-if ([string]::IsNullOrEmpty($SearchString)) {
-    throw "Search string cannot be empty."
-}
+if ([string]::IsNullOrEmpty($SearchString)) { throw "Search string cannot be empty." }
 
-# Sanitize search term for use in the default CSV filename
+$SearchRoot          = Read-Default 'INPUT folder to search recursively'                                   $DefaultInputDir
+$OutDir              = Read-Default "OUTPUT folder for the results CSV ('none' = print to console only)"   $DefaultOutDir
+$FileFilter          = Read-Default 'Include filter: only search files matching this wildcard (* = all, *.csv = CSVs only)' '*'
+$SkipExtensions      = @((Read-Default 'Exclude extensions, comma-separated, e.g. .dll,.exe (blank = exclude none)' '') -split ',' |
+                         ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$UseRegex            = Read-Default 'Treat the search string as a regex? (true = regex, false = literal text)' $false
+$SkipBinaryFiles     = Read-Default 'Skip binary files? (false = also scan binaries for ASCII and UTF-16 strings)' $false
+$MaxHitsPerFile      = Read-Default 'Max hits recorded per file (0 = all, 1 = just list which files match)' 0
+$MaxConsoleHits      = Read-Default 'Max matches printed to console (0 = unlimited; CSV still gets all)'  200
+$ContextSnippetChars = Read-Default 'Snippet length: characters of context saved around each match'        240
+$MaxThreads          = Read-Default 'Worker threads (default = CPU core count)'                             ([Environment]::ProcessorCount)
+$SkipReparsePoints   = Read-Default 'Skip junctions/symlinks (reparse points) to avoid loops? (true recommended)' $true
+$MaxFileSizeMB       = Read-Default 'Skip files larger than N MB (0 = no limit)'                            0
+
 $SafeSearchTerm = (($SearchString.Split([System.IO.Path]::GetInvalidFileNameChars()) -join '_') -replace '\s+', '_' -replace '_+', '_').Trim('_', '.')
-if ($SafeSearchTerm.Length -gt 60) {
-    $SafeSearchTerm = $SafeSearchTerm.Substring(0, 60).TrimEnd('_', '.')
-}
-if ([string]::IsNullOrWhiteSpace($SafeSearchTerm)) {
-    $SafeSearchTerm = "query"
-}
-$DefaultOutputCsvPath = [System.IO.Path]::Combine($DefaultOutputDir, ("findstr_matches_{0}.csv" -f $SafeSearchTerm))
+if ($SafeSearchTerm.Length -gt 60) { $SafeSearchTerm = $SafeSearchTerm.Substring(0, 60).TrimEnd('_', '.') }
+if ([string]::IsNullOrWhiteSpace($SafeSearchTerm)) { $SafeSearchTerm = 'query' }
 
-$InputSearchRoot = ([string](Read-Host "Enter target folder to scan [$DefaultSearchRoot]")).Trim().Trim('"', "'")
-$SearchRoot      = if ([string]::IsNullOrWhiteSpace($InputSearchRoot)) { $DefaultSearchRoot } else { $InputSearchRoot }
-
-$InputOutputCsv = ([string](Read-Host "Enter CSV output path, or 'none' to disable [$DefaultOutputCsvPath]")).Trim().Trim('"', "'")
-$OutputCsvPath  = if ([string]::IsNullOrWhiteSpace($InputOutputCsv)) {
-    $DefaultOutputCsvPath
-}
-elseif ($InputOutputCsv -ieq 'none') {
-    ""   # Empty path disables CSV export
-}
-else {
-    $InputOutputCsv
-}
-#endregion VARIABLE BLOCK
+$OutputCsvPath = if ($OutDir -ieq 'none') { '' } else { Join-Path $OutDir "findstr_matches_$SafeSearchTerm.csv" }
 
 # ==============================================================================
 # SECTION 1: INPUT, REGEX, AND MOUNT VALIDATION
 # Validate regex syntax if enabled and confirm the target volume or share is
 # mounted and reachable before enumerating files.
 # ==============================================================================
-#region SECTION 1: INPUT, REGEX, AND MOUNT VALIDATION
-# Fail early on a bad regex rather than inside every worker
 if ($UseRegex) {
     try {
         [void][regex]::new($SearchString, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
@@ -87,7 +52,6 @@ if ($UseRegex) {
     }
 }
 
-# Confirm the drive/share root is reachable before enumerating
 $RootDrive = [System.IO.Path]::GetPathRoot($SearchRoot)
 if ($RootDrive -and -not (Test-Path -LiteralPath $RootDrive)) {
     throw "Target volume or share is not mounted or reachable: '$RootDrive'"
@@ -97,21 +61,18 @@ if (-not (Test-Path -LiteralPath $SearchRoot -PathType Container)) {
     throw "Search root folder does not exist: '$SearchRoot'"
 }
 
-# Create the output folder if it does not exist
 if ($OutputCsvPath) {
     $OutputDir = Split-Path -Path $OutputCsvPath -Parent
     if ($OutputDir -and -not (Test-Path -LiteralPath $OutputDir -PathType Container)) {
         [void](New-Item -Path $OutputDir -ItemType Directory -Force)
     }
 }
-#endregion SECTION 1: INPUT, REGEX, AND MOUNT VALIDATION
 
 # ==============================================================================
 # SECTION 2: RECURSIVE FILE ENUMERATION
-# Walk subdirectories iteratively (/s equivalent), apply FileFilter and size
-# limits, include hidden/system files, and populate the work queue.
+# Walk subdirectories iteratively (/s equivalent), apply FileFilter, extension
+# and size limits, include hidden/system files, and populate the work queue.
 # ==============================================================================
-#region SECTION 2: RECURSIVE FILE ENUMERATION
 $Stopwatch       = [System.Diagnostics.Stopwatch]::StartNew()
 $FileQueue       = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
 $DirStack        = [System.Collections.Generic.Stack[string]]::new()
@@ -119,6 +80,14 @@ $MaxBytes        = if ($MaxFileSizeMB -gt 0) { [int64]$MaxFileSizeMB * 1MB } els
 $DirsScanned     = 0
 $DirAccessErrors = 0
 $SizeSkipped     = 0
+$ExtSkipped      = 0
+
+$SkipExtSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($Ext in $SkipExtensions) {
+    if ([string]::IsNullOrWhiteSpace($Ext)) { continue }
+    $NormalizedExt = if ($Ext.StartsWith('.')) { $Ext } else { ".$Ext" }
+    [void]$SkipExtSet.Add($NormalizedExt)
+}
 
 $ResolvedRoot = (Resolve-Path -LiteralPath $SearchRoot).ProviderPath
 $DirStack.Push($ResolvedRoot)
@@ -127,7 +96,6 @@ while ($DirStack.Count -gt 0) {
     $CurrentDir = $DirStack.Pop()
     $DirsScanned++
 
-    # Update progress every 250 directories to limit UI overhead
     if (($DirsScanned % 250) -eq 0) {
         Write-Progress -Id 1 -Activity "Enumerating Directory Structure" `
             -Status ("Directories scanned: {0:N0} | Files queued: {1:N0}" -f $DirsScanned, $FileQueue.Count) `
@@ -142,9 +110,12 @@ while ($DirStack.Count -gt 0) {
         continue
     }
 
-    # Queue files matching the filter (apply optional size cap)
     try {
         foreach ($File in $DirInfo.GetFiles($FileFilter)) {
+            if ($SkipExtSet.Count -gt 0 -and $SkipExtSet.Contains($File.Extension)) {
+                $ExtSkipped++
+                continue
+            }
             if ($MaxBytes -gt 0 -and $File.Length -gt $MaxBytes) {
                 $SizeSkipped++
                 continue
@@ -156,7 +127,6 @@ while ($DirStack.Count -gt 0) {
         $DirAccessErrors++
     }
 
-    # Push subdirectories (skip junctions/symlinks if configured)
     try {
         foreach ($SubDir in $DirInfo.GetDirectories()) {
             if ($SkipReparsePoints -and (($SubDir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
@@ -171,15 +141,14 @@ while ($DirStack.Count -gt 0) {
 }
 
 $TotalFiles = $FileQueue.Count
-Write-Host ("Enumeration complete: {0:N0} files queued across {1:N0} directories under '{2}' (Directory errors: {3:N0}, Size skipped: {4:N0})." -f `
-    $TotalFiles, $DirsScanned, $ResolvedRoot, $DirAccessErrors, $SizeSkipped)
+Write-Host ("Enumeration complete: {0:N0} files queued across {1:N0} directories under '{2}' (Directory errors: {3:N0}, Size skipped: {4:N0}, Extension skipped: {5:N0})." -f `
+    $TotalFiles, $DirsScanned, $ResolvedRoot, $DirAccessErrors, $SizeSkipped, $ExtSkipped)
 
 if ($TotalFiles -eq 0) {
     Write-Progress -Id 1 -Activity "Enumerating Directory Structure" -Completed
     Write-Host "No matching files found to search."
     return
 }
-#endregion SECTION 2: RECURSIVE FILE ENUMERATION
 
 # ==============================================================================
 # SECTION 3: MULTI-THREADED STRING SEARCH AND PROGRESS BAR
@@ -187,9 +156,6 @@ if ($TotalFiles -eq 0) {
 # with BOM detection; binary files are scanned in 1 MB sliding chunks across
 # ISO-8859-1 (raw ASCII) and UTF-16LE (even and odd byte alignments).
 # ==============================================================================
-#region SECTION 3: MULTI-THREADED STRING SEARCH AND PROGRESS BAR
-
-#region Worker script
 $WorkerScript = {
     param(
         [int]$WorkerId,
@@ -204,8 +170,6 @@ $WorkerScript = {
         [System.Collections.Concurrent.ConcurrentDictionary[int, int]]$WorkerErrors
     )
 
-    #region Worker setup and helper functions
-    # Matches control characters so snippets stay single-line and printable
     $ControlCharRegex = [regex]::new('[\x00-\x1F\x7F]+', [System.Text.RegularExpressions.RegexOptions]::Compiled)
     $CompiledRegex = $null
     if ($UseRegex) {
@@ -215,7 +179,6 @@ $WorkerScript = {
         $CompiledRegex = [regex]::new($SearchString, $RegexOpts)
     }
 
-    # Return a readable window of text around a match, with control chars replaced
     function Format-Snippet {
         param(
             [string]$Source,
@@ -230,7 +193,6 @@ $WorkerScript = {
         return $ControlCharRegex.Replace($Slice, ' ').Trim()
     }
 
-    # Search one decoded view of a binary chunk; returns the updated per-file hit count
     function Search-BinaryView {
         param(
             [string]$ViewText,
@@ -257,7 +219,6 @@ $WorkerScript = {
                 $MatchLen = [Math]::Max(1, $RegMatch.Length)
                 $EndByteInBuffer = $ViewByteStart + (($RegMatch.Index + $RegMatch.Length) * $BytesPerChar)
 
-                # Skip matches wholly inside the carried-over overlap (already reported in the prior chunk)
                 if ($CarryBytes -eq 0 -or $EndByteInBuffer -gt $CarryBytes) {
                     $AbsOffset = $BufferBaseOffset + $ViewByteStart + ([int64]$RegMatch.Index * $BytesPerChar)
                     $Snippet   = Format-Snippet -Source $ViewText -Index $RegMatch.Index -Length $MatchLen -MaxChars $ContextSnippetChars
@@ -288,7 +249,6 @@ $WorkerScript = {
                 $HitIdx = $ViewText.IndexOf($SearchString, $SearchPos, [System.StringComparison]::OrdinalIgnoreCase)
                 if ($HitIdx -lt 0) { break }
 
-                # Skip matches wholly inside the carried-over overlap (already reported in the prior chunk)
                 $EndByteInBuffer = $ViewByteStart + (($HitIdx + $PatLen) * $BytesPerChar)
                 if ($CarryBytes -eq 0 -or $EndByteInBuffer -gt $CarryBytes) {
                     $AbsOffset = $BufferBaseOffset + $ViewByteStart + ([int64]$HitIdx * $BytesPerChar)
@@ -310,10 +270,7 @@ $WorkerScript = {
 
         return $CurrentHits
     }
-    #endregion Worker setup and helper functions
 
-    #region Buffers and file loop
-    # 1 MB chunks; overlap keeps matches that straddle a chunk boundary (kept even-sized for UTF-16)
     $ChunkSize    = 1048576
     $OverlapBytes = [Math]::Min(65536, [Math]::Max(512, ($SearchString.Length * 4)))
     if (($OverlapBytes % 2) -ne 0) { $OverlapBytes++ }
@@ -328,7 +285,6 @@ $WorkerScript = {
     $LocalErrors    = 0
     [string]$FilePath = $null
 
-    # Drain the shared queue until empty
     while ($FileQueue.TryDequeue([ref]$FilePath)) {
         $Stream = $null
         $Reader = $null
@@ -345,7 +301,6 @@ $WorkerScript = {
             )
 
             if ($Stream.Length -gt 0) {
-                # Probe the first 4 KB to classify the file as text or binary
                 $ProbeRead = $Stream.Read($ProbeBuffer, 0, 4096)
 
                 $HasUtf16Bom = ($ProbeRead -ge 2) -and (
@@ -357,14 +312,12 @@ $WorkerScript = {
                     ($ProbeBuffer[0] -eq 0x00 -and $ProbeBuffer[1] -eq 0x00 -and $ProbeBuffer[2] -eq 0xFE -and $ProbeBuffer[3] -eq 0xFF)
                 )
 
-                # Null bytes without a BOM = binary; huge files with no line breaks are also scanned as binary
                 $HasNullByte = (-not $HasUtf16Bom) -and (-not $HasUtf32Bom) -and ([Array]::IndexOf($ProbeBuffer, [byte]0, 0, $ProbeRead) -ge 0)
                 $GiantSingleLine = ($Stream.Length -gt 4MB) -and
                     ([Array]::IndexOf($ProbeBuffer, [byte]10, 0, $ProbeRead) -lt 0) -and
                     ([Array]::IndexOf($ProbeBuffer, [byte]13, 0, $ProbeRead) -lt 0)
 
                 if (-not $HasNullByte -and -not $GiantSingleLine) {
-                    #region Text file: line-by-line search
                     $Stream.Position = 0
                     $Reader = [System.IO.StreamReader]::new($Stream, [System.Text.Encoding]::UTF8, $true, 65536, $true)
                     [int64]$LineNumber = 0
@@ -404,17 +357,14 @@ $WorkerScript = {
                             }
                         }
                     }
-                    #endregion Text file: line-by-line search
                 }
                 elseif (-not $SkipBinaryFiles) {
-                    #region Binary file: chunked ASCII and UTF-16LE search
                     $Stream.Position = 0
                     $CarryBytes = 0
 
                     while ($true) {
                         if ($MaxHitsPerFile -gt 0 -and $FileHitCount -ge $MaxHitsPerFile) { break }
 
-                        # Fill the buffer after any carried-over overlap bytes
                         $ReadTarget = $ChunkSize - $CarryBytes
                         $BytesRead  = 0
                         while ($BytesRead -lt $ReadTarget) {
@@ -428,13 +378,11 @@ $WorkerScript = {
                         $TotalValid       = $CarryBytes + $BytesRead
                         $BufferBaseOffset = $Stream.Position - $TotalValid
 
-                        # View 1: raw ASCII / single-byte strings
                         $LatinText    = $Latin1.GetString($ChunkBuffer, 0, $TotalValid)
                         $FileHitCount = Search-BinaryView -ViewText $LatinText -EncodingLabel 'Binary-ASCII' `
                             -ViewByteStart 0 -BytesPerChar 1 -CarryBytes $CarryBytes `
                             -BufferBaseOffset $BufferBaseOffset -FullFilePath $FilePath -CurrentHits $FileHitCount
 
-                        # View 2: UTF-16LE at even byte alignment
                         $EvenLen = $TotalValid - ($TotalValid % 2)
                         if ($EvenLen -ge 2) {
                             $Utf16Even    = $Utf16LE.GetString($ChunkBuffer, 0, $EvenLen)
@@ -443,7 +391,6 @@ $WorkerScript = {
                                 -BufferBaseOffset $BufferBaseOffset -FullFilePath $FilePath -CurrentHits $FileHitCount
                         }
 
-                        # View 3: UTF-16LE at odd byte alignment (starts one byte in)
                         if ($TotalValid -ge 3) {
                             $OddRaw = $TotalValid - 1
                             $OddLen = $OddRaw - ($OddRaw % 2)
@@ -455,21 +402,17 @@ $WorkerScript = {
                             }
                         }
 
-                        # A short read means end of file
                         if ($BytesRead -lt $ReadTarget) {
                             break
                         }
 
-                        # Move the tail of this chunk to the front as overlap for the next read
                         [System.Buffer]::BlockCopy($ChunkBuffer, $TotalValid - $OverlapBytes, $ChunkBuffer, 0, $OverlapBytes)
                         $CarryBytes = $OverlapBytes
                     }
-                    #endregion Binary file: chunked ASCII and UTF-16LE search
                 }
             }
         }
         catch {
-            # Locked/denied/vanished file: count it and continue
             $LocalErrors++
             $WorkerErrors[$WorkerId] = $LocalErrors
         }
@@ -484,11 +427,8 @@ $WorkerScript = {
             $WorkerProgress[$WorkerId] = $LocalProcessed
         }
     }
-    #endregion Buffers and file loop
 }
-#endregion Worker script
 
-#region Runspace pool setup
 $WorkerCount    = [Math]::Max(1, [Math]::Min($MaxThreads, $TotalFiles))
 $MatchQueue     = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
 $WorkerProgress = [System.Collections.Concurrent.ConcurrentDictionary[int, int]]::new()
@@ -501,10 +441,8 @@ $CapNoticeShown = $false
 
 $RunspacePool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, $WorkerCount)
 $RunspacePool.Open()
-#endregion Runspace pool setup
 
 try {
-    #region Launch workers
     for ($i = 0; $i -lt $WorkerCount; $i++) {
         $WorkerProgress[$i] = 0
         $WorkerErrors[$i]   = 0
@@ -528,12 +466,9 @@ try {
             AsyncResult = $PSInstance.BeginInvoke()
         })
     }
-    #endregion Launch workers
 
-    #region Progress and match monitor loop
     $QueuedMatch = $null
     while ($true) {
-        # Print matches as workers report them (capped to avoid console lag)
         while ($MatchQueue.TryDequeue([ref]$QueuedMatch)) {
             $AllMatches.Add($QueuedMatch)
             [void]$MatchedFiles.Add($QueuedMatch.FullName)
@@ -548,7 +483,6 @@ try {
             }
         }
 
-        # Aggregate per-worker counters
         $ProcessedCount = 0
         foreach ($Count in $WorkerProgress.Values) { $ProcessedCount += $Count }
 
@@ -564,7 +498,6 @@ try {
                 $ProcessedCount, $TotalFiles, $Percent, $Rate, $AllMatches.Count, $MatchedFiles.Count, $FileErrorCount) `
             -PercentComplete $Percent
 
-        # Exit once every worker has finished
         $ActiveWorkers = 0
         foreach ($Worker in $Workers) {
             if (-not $Worker.AsyncResult.IsCompleted) {
@@ -579,7 +512,6 @@ try {
         Start-Sleep -Milliseconds 200
     }
 
-    # Drain any matches queued after the last loop pass
     while ($MatchQueue.TryDequeue([ref]$QueuedMatch)) {
         $AllMatches.Add($QueuedMatch)
         [void]$MatchedFiles.Add($QueuedMatch.FullName)
@@ -593,15 +525,12 @@ try {
             $CapNoticeShown = $true
         }
     }
-    #endregion Progress and match monitor loop
 
-    # Collect worker results and surface any terminating errors
     foreach ($Worker in $Workers) {
         [void]$Worker.PowerShell.EndInvoke($Worker.AsyncResult)
     }
 }
 finally {
-    # Always clean up runspaces, even on Ctrl+C or error
     Write-Progress -Id 1 -Activity "Searching Files" -Completed
     foreach ($Worker in $Workers) {
         if ($null -ne $Worker.PowerShell) {
@@ -613,14 +542,12 @@ finally {
         $RunspacePool.Dispose()
     }
 }
-#endregion SECTION 3: MULTI-THREADED STRING SEARCH AND PROGRESS BAR
 
 # ==============================================================================
 # SECTION 4: SUMMARY AND RESULTS EXPORT
 # Sum worker-reported processed and error counts, export full match results to
 # CSV when configured, or return objects directly if CSV output was disabled.
 # ==============================================================================
-#region SECTION 4: SUMMARY AND RESULTS EXPORT
 $Stopwatch.Stop()
 
 $FinalProcessed = 0
@@ -637,7 +564,5 @@ if ($OutputCsvPath -and $AllMatches.Count -gt 0) {
     Write-Host "Matches exported to: $OutputCsvPath"
 }
 elseif (-not $OutputCsvPath -and $AllMatches.Count -gt 0) {
-    # CSV disabled: emit objects to the pipeline
     $AllMatches
 }
-#endregion SECTION 4: SUMMARY AND RESULTS EXPORT
