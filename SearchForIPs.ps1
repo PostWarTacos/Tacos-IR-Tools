@@ -1,7 +1,9 @@
-﻿$Root   = 'C:\IR\KAPES'
-$OutDir = 'C:\IR\out'
+$Root   = 'C:\IR\KAPES'
+$OutDir = 'C:\IR'
 $OutSummary = Join-Path $OutDir 'external_ips_summary.csv'
 $OutDetail  = Join-Path $OutDir 'external_ips_detail.csv'
+
+[void](New-Item -Path $OutDir -ItemType Directory -Force)
 
 $rx   = '\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b'
 $priv = '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.|0\.|2(2[4-9]|[3-5]\d)\.|255\.)'
