@@ -1,11 +1,42 @@
+<#
+==============================================================================
+PullDownloads.ps1
+==============================================================================
+.SYNOPSIS
+    Combine NirSoft BrowserDownloadsView CSVs from many KAPE scans into one
+    chronological download timeline.
+
+.DESCRIPTION
+    Looks under each KAPE scan folder for module_output\WebBrowsers (1 to 3
+    levels below the input root) and reads every BrowserDownloadsView*.csv
+    it finds. Each row is normalized:
+      - Host label from the scan folder, user name from the profile path
+      - Start, end, and server-modified times converted to UTC strings
+      - Download size parsed to a number
+      - If the downloaded file was also captured by KAPE (target_output, tout,
+        or Targets), it is hashed in place (SHA256 and SHA1, one read pass)
+    All rows from all hosts are sorted newest first by start time and written
+    to a single CSV.
+
+.NOTES
+    Input : KAPE root with per-host scans (default E:\IR\KAPES)
+    Output: WebBrowser_Downloads.csv (default E:\IR\out)
+    Admin : not required
+    Safety: read-only; captured files are opened with shared read access
+    Option: 'Succeeded only' drops Canceled and other non-Succeeded rows
+#>
+
+#region VARIABLE BLOCK
 # ==============================================================================
 # VARIABLE BLOCK
 # Prompt for KAPE root and combined CSV output path (press Enter for defaults).
 # ==============================================================================
 function Read-Default {
     param([string]$Prompt, $Default)
+    # Prompt with the default shown; strip quotes pasted from Explorer
     $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
     if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    # Coerce the answer to the type of the default
     if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
     if ($Default -is [int])  { return [int]$r }
     return $r
@@ -21,7 +52,9 @@ $CsvFileFilter      = Read-Default 'Include filter for the BrowserDownloadsView 
 $SucceededOnly      = Read-Default "Keep only 'Succeeded' downloads? (true = drop Canceled)"     $false
 
 $OutputCsvPath = Join-Path $OutDir 'WebBrowser_Downloads.csv'
+#endregion
 
+#region SECTION 1: VALIDATION AND OFFLINE KAPE DISCOVERY
 # ==============================================================================
 # SECTION 1: VALIDATION AND OFFLINE KAPE DISCOVERY
 # Verify local paths and locate module_output\WebBrowsers folders (1-3 levels).
@@ -30,6 +63,7 @@ if (-not (Test-Path -LiteralPath $KapeRoot -PathType Container)) {
     throw "Local KAPE directory not found: '$KapeRoot'"
 }
 
+# Normalize the root so later substring math on paths is reliable
 $ResolvedKapeRoot = (Resolve-Path -LiteralPath $KapeRoot).ProviderPath.TrimEnd('\')
 
 $OutputParentDir = Split-Path -Path $OutputCsvPath -Parent
@@ -37,6 +71,7 @@ if ($OutputParentDir) {
     [void][System.IO.Directory]::CreateDirectory($OutputParentDir)
 }
 
+# Scan folders may sit 1, 2, or 3 levels below the root (host, case\host, or batch\case\host)
 $SearchDepths = @(
     (Join-Path -Path $ResolvedKapeRoot -ChildPath "*\$WebBrowsersSubPath"),
     (Join-Path -Path $ResolvedKapeRoot -ChildPath "*\*\$WebBrowsersSubPath"),
@@ -54,6 +89,7 @@ if ($WebBrowserDirs.Count -eq 0) {
     return
 }
 
+# Collect every matching CSV from every browser-output folder
 $CsvFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 foreach ($BrowserDir in $WebBrowserDirs) {
     Get-ChildItem -LiteralPath $BrowserDir -Filter $CsvFileFilter -File -Force -ErrorAction SilentlyContinue |
@@ -66,21 +102,26 @@ Write-Host ("Found {0:N0} '{1}' file(s) across {2:N0} KAPE scan(s)." -f `
 if ($CsvFiles.Count -eq 0) {
     return
 }
+#endregion
 
+#region SECTION 2: HELPER FUNCTIONS
 # ==============================================================================
 # SECTION 2: HELPER FUNCTIONS
 # Normalize NirSoft GMT timestamps, byte counts, user/host names, and hashes.
 # ==============================================================================
 $EnUsCulture = [System.Globalization.CultureInfo]::GetCultureInfo('en-US')
 $InvCulture  = [System.Globalization.CultureInfo]::InvariantCulture
+# NirSoft exports GMT, so treat unmarked times as UTC
 $UtcStyle    = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor `
                [System.Globalization.DateTimeStyles]::AdjustToUniversal
 
+# Parse a timestamp string to a UTC datetime, or $null if it cannot be parsed
 function ConvertTo-SortableUtc {
     param([string]$TimeText)
     if ([string]::IsNullOrWhiteSpace($TimeText)) { return $null }
     $CleanText = $TimeText.Trim()
     $ParsedDt  = [datetime]::MinValue
+    # Try en-US first (NirSoft default), then the local culture, then invariant
     foreach ($Cult in @($EnUsCulture, [System.Globalization.CultureInfo]::CurrentCulture, $InvCulture)) {
         if ([datetime]::TryParse($CleanText, $Cult, $UtcStyle, [ref]$ParsedDt)) {
             return $ParsedDt
@@ -89,6 +130,7 @@ function ConvertTo-SortableUtc {
     return $null
 }
 
+# Strip thousands separators and units from a size string and return an int64, or $null
 function ConvertTo-Int64OrNull {
     param([string]$SizeText)
     if ([string]::IsNullOrWhiteSpace($SizeText)) { return $null }
@@ -101,6 +143,7 @@ function ConvertTo-Int64OrNull {
     return $null
 }
 
+# Host label = the scan folder's path relative to the KAPE root
 function Get-ScanHostLabel {
     param(
         [string]$ScanRootPath,
@@ -113,6 +156,7 @@ function Get-ScanHostLabel {
     return $Rel
 }
 
+# Pull the user name from a ...\Users\<name>\... path (the last match wins)
 function Get-ProfileUser {
     param(
         [string]$FullTargetPath,
@@ -128,6 +172,7 @@ function Get-ProfileUser {
     return ''
 }
 
+# Last folder name of a path (the browser profile name)
 function Get-LeafFolder {
     param([string]$FolderPath)
     if ([string]::IsNullOrWhiteSpace($FolderPath)) { return '' }
@@ -139,6 +184,7 @@ function Get-LeafFolder {
     return $Trimmed
 }
 
+# Map an endpoint path like C:\Users\x\file.exe to its copy inside the KAPE collection, if any
 function Resolve-KapeCapturedFile {
     param(
         [string]$ScanRootPath,
@@ -148,6 +194,7 @@ function Resolve-KapeCapturedFile {
     if ($EndpointFullPath -match '^([A-Za-z]):[\\/](.+)$') {
         $DriveLetter = $Matches[1].ToUpperInvariant()
         $SubPath     = $Matches[2]
+        # KAPE stores captures under a drive-letter folder inside one of these roots
         $CandidateRoots = @(
             $ScanRootPath,
             (Join-Path -Path $ScanRootPath -ChildPath 'target_output'),
@@ -177,6 +224,7 @@ function Get-OfflineFileHashes {
             [System.IO.FileAccess]::Read,
             [System.IO.FileShare]::ReadWrite
         )
+        # 1 MB buffer feeds both hashers
         $Buffer = [byte[]]::new(1048576)
         while (($BytesRead = $FileStream.Read($Buffer, 0, $Buffer.Length)) -gt 0) {
             $Sha256Inc.AppendData($Buffer, 0, $BytesRead)
@@ -193,7 +241,9 @@ function Get-OfflineFileHashes {
         $Sha1Inc.Dispose()
     }
 }
+#endregion
 
+#region SECTION 3: PARSE BROWSERDOWNLOADSVIEW CSVS
 # ==============================================================================
 # SECTION 3: PARSE BROWSERDOWNLOADSVIEW CSVS
 # Collect all download rows across all PCs with live progress reporting.
@@ -204,6 +254,7 @@ $HostCounts   = @{}
 $EmptyCsvs    = 0
 $ReadErrors   = 0
 $HashErrors   = 0
+# Each captured file is hashed once, even if several rows point to it
 $HashCache    = @{}
 
 $CsvIndex = 0
@@ -214,6 +265,7 @@ try {
         $CsvIndex++
         $Pct = [Math]::Min(100, [int](($CsvIndex / $CsvTotal) * 100))
 
+        # CSV sits in <scan>\module_output\WebBrowsers, so the scan root is two levels up
         $ModuleOutDir = Split-Path -Path $CsvFile.DirectoryName -Parent
         $ScanRootDir  = Split-Path -Path $ModuleOutDir -Parent
         $HostLabel    = Get-ScanHostLabel -ScanRootPath $ScanRootDir -KapeBaseRoot $ResolvedKapeRoot
@@ -243,6 +295,7 @@ try {
             continue
         }
 
+        # The first header can carry a BOM, so find the real 'Filename' column name
         $FilenameHeader = 'Filename'
         foreach ($Prop in $CsvRecords[0].PSObject.Properties) {
             if ($Prop.Name.Trim([char]0xFEFF).Trim() -ieq 'Filename') {
@@ -280,6 +333,7 @@ try {
                         $Hashes = Get-OfflineFileHashes -LiteralFilePath $CapturedPath
                     }
                     catch {
+                        # Record blank hashes and keep going
                         $HashErrors++
                         $Hashes = @{ SHA256 = ''; SHA1 = '' }
                         Write-Warning ("Hash failed for '{0}': {1}" -f $CapturedPath, $_.Exception.Message)
@@ -290,6 +344,7 @@ try {
                 $Sha1Val   = $Hashes.SHA1
             }
 
+            # One output row per download; unparsed times fall back to the raw text
             $AllDownloads.Add([pscustomobject]@{
                 Host               = $HostLabel
                 User               = Get-ProfileUser -FullTargetPath $EndpointPath -ProfilePath $ProfPath
@@ -315,6 +370,7 @@ try {
                 RecordId           = ([string]$Row.'ID').Trim()
                 BrowserProfilePath = $ProfPath
                 SourceCsv          = $CsvFile.FullName
+                # Helper column for sorting; removed before export
                 SortKey            = if ($null -ne $StartDt) { $StartDt } else { [datetime]::MinValue }
             })
 
@@ -325,7 +381,9 @@ try {
 finally {
     Write-Progress -Id 1 -Activity 'Parsing KAPE BrowserDownloadsView CSVs' -Completed
 }
+#endregion
 
+#region SECTION 4: SUMMARY AND COMBINED CSV EXPORT
 # ==============================================================================
 # SECTION 4: SUMMARY AND COMBINED CSV EXPORT
 # Sort chronologically across all PCs (on the parsed start time) and write to
@@ -349,7 +407,9 @@ $HostCounts.GetEnumerator() | Sort-Object Name | ForEach-Object {
     Write-Host ("  {0,-45} : {1:N0}" -f $_.Key, $_.Value)
 }
 
+# Newest first across all hosts; SortKey is dropped from the output
 $SortedDownloads = $AllDownloads | Sort-Object SortKey -Descending | Select-Object * -ExcludeProperty SortKey
 $SortedDownloads | Export-Csv -LiteralPath $OutputCsvPath -NoTypeInformation -Encoding UTF8
 
 Write-Host "`nCombined CSV written to: $OutputCsvPath"
+#endregion
