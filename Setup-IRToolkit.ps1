@@ -81,7 +81,8 @@ Write-Host "========================================" -ForegroundColor Cyan
 Write-Host
 
 Write-Host "[*] Gathering configuration..." -ForegroundColor Cyan
-$DefaultIRDir = Join-Path $env:USERPROFILE '_IR-Tools'
+$DefaultIRDir = Join-Path $env:USERPROFILE '_IR'
+$DefaultIRToolsDir = Join-Path $env:USERPROFILE '_IR-Tools'
 
 $IRDir           = Read-Default 'Where do you want your IR directory to live?'        $DefaultIRDir
 $IRToolsRoot     = Read-Default 'Where do you want your IR tools directory to live?'  $DefaultIRToolsDir
