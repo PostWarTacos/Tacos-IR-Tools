@@ -5,24 +5,30 @@
 Setup-IRToolkit.ps1
 ==============================================================================
 .SYNOPSIS
-    Build an IR directory and download Tacos-IR-Tools, SysInternals, and
-    Zimmerman tools into it.
+    Build the IR working directory and tools directory, then populate the tools
+    directory with Tacos-IR-Tools, Sysinternals, and Zimmerman tools.
 
 .DESCRIPTION
-    Prompts for where the IR directory should live and which tool sets to
-    download. Creates the directory with three subfolders and fills them:
-      - Tacos-IR-Tools  Repo zip from GitHub (git is not required)
-      - SysInternals    SysinternalsSuite.zip from Microsoft
-      - Zimmerman       Tools pulled by Get-ZimmermanTools.ps1
+    Prompts for the IR working directory, the IR tools directory, and which
+    tool sets to install. Creates:
+      - _IR                           Working directory (always created)
+      - _IR-TOOLS                     Tools directory (created if any tool is selected)
+          - Tacos-IR-Tools            Raw files downloaded from the public repo
+          - Sysinternals              SysinternalsSuite.zip from Microsoft
+          - Zimmerman                 Tools pulled by Get-ZimmermanTools.ps1
+    A tool subfolder is only created when that tool set is selected.
     Downloads retry up to 3 times. Each tool set is checked after install.
 
 .NOTES
-    Input : IR directory path (default ~\IR, resolved to the user profile)
-    Output: <IR>\Tacos-IR-Tools, <IR>\SysInternals, <IR>\Zimmerman
+    Input : IR directory (default $env:USERPROFILE\_IR)
+            IR tools directory (default $env:USERPROFILE\_IR-TOOLS)
+    Output: <IR-TOOLS>\Tacos-IR-Tools, <IR-TOOLS>\Sysinternals, <IR-TOOLS>\Zimmerman
     Admin : not required
-    Safety: writes only under the chosen IR directory and the temp folder;
-            PATH, shortcuts, and git settings are not touched
+    Safety: writes only under the chosen directories; PATH, shortcuts, and git
+            settings are not touched; git is not used or required
     Option: Zimmerman .NET builds are set by $ZimmermanNetVer (4, 10, or 0)
+    Source: Tacos-IR-Tools file list comes from the public GitHub tree API
+            (unauthenticated, 60 requests per hour per IP)
 #>
 
 #region SECTION 0: Prompt helper
@@ -41,8 +47,8 @@ function Read-Default {
 #region SECTION 1: CONFIGURATION AND PROMPTS
 # ==============================================================================
 # SECTION 1: CONFIGURATION AND PROMPTS
-# Set download sources and retry behavior, then ask for the IR directory and
-# which tool sets to download.
+# Set download sources and retry behavior, then ask for the IR directory, the
+# IR tools directory, and which tool sets to install.
 # ==============================================================================
 $ErrorActionPreference = 'Stop'
 
@@ -52,10 +58,11 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $DownloadRetries    = 3
-$GitHubUser         = 'PostWarTacos'
+$IRToolsOwner       = 'PostWarTacos'
 $IRToolsRepo        = 'Tacos-IR-Tools'
 $IRToolsBranch      = 'main'
-$IRToolsZipUrl      = "https://github.com/$GitHubUser/$IRToolsRepo/archive/refs/heads/$IRToolsBranch.zip"
+$IRToolsTreeUrl     = "https://api.github.com/repos/$IRToolsOwner/$IRToolsRepo/git/trees/$IRToolsBranch`?recursive=1"
+$IRToolsRawBase     = "https://raw.githubusercontent.com/$IRToolsOwner/$IRToolsRepo/$IRToolsBranch"
 $SysinternalsUrl    = 'https://download.sysinternals.com/files/SysinternalsSuite.zip'
 $ZimmermanScriptUrl = 'https://raw.githubusercontent.com/EricZimmerman/Get-ZimmermanTools/master/Get-ZimmermanTools.ps1'
 # 4 = .NET Framework builds, 10 = .NET 10 builds, 0 = both
@@ -69,28 +76,34 @@ Write-Host "========================================" -ForegroundColor Cyan
 Write-Host
 
 Write-Host "[*] Gathering configuration..." -ForegroundColor Cyan
-$DefaultIRDir = Join-Path $env:USERPROFILE 'IR'
+$DefaultIRDir      = Join-Path $env:USERPROFILE '_IR'
+$DefaultIRToolsDir = Join-Path $env:USERPROFILE '_IR-TOOLS'
 
-$IRDir           = Read-Default 'Where do you want your IR directory to live?'  $DefaultIRDir
+$IRDir           = Read-Default 'Where do you want your IR directory to live?'        $DefaultIRDir
+$IRToolsRoot     = Read-Default 'Where do you want your IR tools directory to live?'  $DefaultIRToolsDir
 $GetZimmerman    = Read-Default 'Do you want to download Zimmerman tools? (y/n)'      $true
-$GetSysinternals = Read-Default 'Do you want to download SysInternals suite? (y/n)'    $true
-$GetIRTools      = Read-Default 'Do you want to download Tacos-IR-Tools? (y/n)'        $true
+$GetSysinternals = Read-Default 'Do you want to download SysInternals suite? (y/n)'   $true
+$GetIRTools      = Read-Default 'Do you want to download Tacos-IR-Tools? (y/n)'       $true
 
 # Expand a leading ~ because .NET path calls do not
-if ($IRDir -match '^~(?=$|[\\/])') { $IRDir = $env:USERPROFILE + $IRDir.Substring(1) }
-try {
-    $IRDir = [System.IO.Path]::GetFullPath($IRDir)
-}
-catch {
-    Write-Host "[!] Invalid path: $_" -ForegroundColor Red
-    Read-Host "Press Enter to exit"
-    exit 1
+foreach ($PathVar in 'IRDir', 'IRToolsRoot') {
+    $PathVal = Get-Variable -Name $PathVar -ValueOnly
+    if ($PathVal -match '^~(?=$|[\\/])') { $PathVal = $env:USERPROFILE + $PathVal.Substring(1) }
+    try {
+        Set-Variable -Name $PathVar -Value ([System.IO.Path]::GetFullPath($PathVal))
+    }
+    catch {
+        Write-Host "[!] Invalid path '$PathVal': $_" -ForegroundColor Red
+        Read-Host "Press Enter to exit"
+        exit 1
+    }
 }
 Write-Host "[+] IR directory: $IRDir" -ForegroundColor Green
+Write-Host "[+] IR tools directory: $IRToolsRoot" -ForegroundColor Green
 
-$IRToolsDir      = Join-Path $IRDir 'Tacos-IR-Tools'
-$SysinternalsDir = Join-Path $IRDir 'SysInternals'
-$ZimmermanDir    = Join-Path $IRDir 'Zimmerman'
+$IRToolsDir      = Join-Path $IRToolsRoot 'Tacos-IR-Tools'
+$SysinternalsDir = Join-Path $IRToolsRoot 'Sysinternals'
+$ZimmermanDir    = Join-Path $IRToolsRoot 'Zimmerman'
 #endregion
 
 #region SECTION 2: HELPER FUNCTIONS
@@ -99,21 +112,23 @@ $ZimmermanDir    = Join-Path $IRDir 'Zimmerman'
 # Download a file with retries and a basic size check.
 # ==============================================================================
 function Get-FileWithRetry {
-    param([string]$Uri, [string]$OutFile, [string]$Label)
+    param([string]$Uri, [string]$OutFile, [string]$Label, [switch]$Quiet)
     for ($Attempt = 1; $Attempt -le $DownloadRetries; $Attempt++) {
         try {
-            Write-Host "  Downloading $Label (attempt $Attempt of $DownloadRetries)..." -ForegroundColor Gray
+            if (-not $Quiet) {
+                Write-Host "  Downloading $Label (attempt $Attempt of $DownloadRetries)..." -ForegroundColor Gray
+            }
             Invoke-WebRequest -Uri $Uri -OutFile $OutFile
-            # A missing or zero-byte file counts as a failed download
-            if (-not (Test-Path $OutFile) -or (Get-Item $OutFile).Length -eq 0) {
-                throw "Downloaded file is missing or empty"
+            # A missing file counts as a failed download; zero-byte files are valid for repo files
+            if (-not (Test-Path $OutFile)) {
+                throw "Downloaded file is missing"
             }
             return
         }
         catch {
             # Out of retries: let the caller handle it
             if ($Attempt -eq $DownloadRetries) { throw }
-            Write-Host "[!] Attempt $Attempt failed: $_" -ForegroundColor Yellow
+            Write-Host "[!] Attempt $Attempt failed for $Label`: $_" -ForegroundColor Yellow
             Start-Sleep -Seconds 5
         }
     }
@@ -123,11 +138,20 @@ function Get-FileWithRetry {
 #region SECTION 3: DIRECTORY STRUCTURE
 # ==============================================================================
 # SECTION 3: DIRECTORY STRUCTURE
-# Create the IR directory and its three subfolders. Existing folders are kept.
+# Always create the IR directory. Create the tools directory and a tool
+# subfolder only for the tool sets that were selected. Existing folders are kept.
 # ==============================================================================
 Write-Host
 Write-Host "[*] Creating directory structure..." -ForegroundColor Cyan
-foreach ($Dir in @($IRDir, $IRToolsDir, $SysinternalsDir, $ZimmermanDir)) {
+
+$DirsToCreate = [System.Collections.Generic.List[string]]::new()
+$DirsToCreate.Add($IRDir)
+if ($GetZimmerman -or $GetSysinternals -or $GetIRTools) { $DirsToCreate.Add($IRToolsRoot) }
+if ($GetIRTools)      { $DirsToCreate.Add($IRToolsDir) }
+if ($GetSysinternals) { $DirsToCreate.Add($SysinternalsDir) }
+if ($GetZimmerman)    { $DirsToCreate.Add($ZimmermanDir) }
+
+foreach ($Dir in $DirsToCreate) {
     try {
         if (-not (Test-Path $Dir)) {
             New-Item -Path $Dir -ItemType Directory -Force | Out-Null
@@ -148,8 +172,9 @@ foreach ($Dir in @($IRDir, $IRToolsDir, $SysinternalsDir, $ZimmermanDir)) {
 #region SECTION 4: TACOS-IR-TOOLS
 # ==============================================================================
 # SECTION 4: TACOS-IR-TOOLS
-# Download the repo as a zip (no git), unwrap the top-level folder GitHub adds,
-# and copy the contents into the Tacos-IR-Tools folder.
+# List every file in the public repo with the GitHub tree API, then download
+# each one from raw.githubusercontent.com into the Tacos-IR-Tools folder. Repo
+# folders are rebuilt locally. Git metadata files (.git*) are skipped.
 # ==============================================================================
 Write-Host
 Write-Host "[*] Tacos-IR-Tools..." -ForegroundColor Cyan
@@ -157,31 +182,45 @@ if (-not $GetIRTools) {
     Write-Host "[!] Skipped Tacos-IR-Tools" -ForegroundColor Yellow
 }
 else {
-    $TempIRZip     = Join-Path $env:TEMP "$IRToolsRepo-$IRToolsBranch.zip"
-    $TempIRExtract = Join-Path $env:TEMP "$IRToolsRepo-extract"
     try {
-        Get-FileWithRetry -Uri $IRToolsZipUrl -OutFile $TempIRZip -Label $IRToolsRepo
-        Write-Host "  Extracting to $IRToolsDir..." -ForegroundColor Gray
+        Write-Host "  Listing files in $IRToolsRepo ($IRToolsBranch)..." -ForegroundColor Gray
+        $Tree = Invoke-RestMethod -Uri $IRToolsTreeUrl -Headers @{ Accept = 'application/vnd.github+json' }
+        if ($Tree.truncated) { throw "repo file list was truncated by the API" }
 
-        # Start from a clean extract folder so old runs cannot leak in
-        if (Test-Path $TempIRExtract) { Remove-Item $TempIRExtract -Recurse -Force }
-        Expand-Archive -Path $TempIRZip -DestinationPath $TempIRExtract -Force
+        # Files only; folders are rebuilt from the file paths
+        $RepoFiles = @($Tree.tree | Where-Object { $_.type -eq 'blob' -and $_.path -notlike '.git*' })
+        if ($RepoFiles.Count -eq 0) { throw "repo file list is empty" }
 
-        # GitHub zips wrap everything in one <repo>-<branch> folder
-        $InnerDir = Get-ChildItem -Path $TempIRExtract -Directory | Select-Object -First 1
-        if (-not $InnerDir) { throw "Unexpected archive layout" }
-        Copy-Item -Path (Join-Path $InnerDir.FullName '*') -Destination $IRToolsDir -Recurse -Force
+        $FileIndex  = 0
+        $FileErrors = 0
+        foreach ($RepoFile in $RepoFiles) {
+            $FileIndex++
+            # Escape each path segment so spaces and symbols survive in the URL
+            $UrlPath   = ($RepoFile.path -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+            $LocalPath = Join-Path $IRToolsDir ($RepoFile.path -replace '/', '\')
+            Write-Host ("  [{0}/{1}] {2}" -f $FileIndex, $RepoFiles.Count, $RepoFile.path) -ForegroundColor Gray
+            try {
+                [void][System.IO.Directory]::CreateDirectory((Split-Path -Path $LocalPath -Parent))
+                Get-FileWithRetry -Uri "$IRToolsRawBase/$UrlPath" -OutFile $LocalPath -Label $RepoFile.path -Quiet
+            }
+            catch {
+                # Record the failure and keep going
+                $FileErrors++
+                Write-Host "[!] Failed: $($RepoFile.path): $_" -ForegroundColor Yellow
+            }
+        }
 
         $IRFileCount = (Get-ChildItem $IRToolsDir -Recurse -File | Measure-Object).Count
-        if ($IRFileCount -eq 0) { throw "no files were extracted to $IRToolsDir" }
-        Write-Host "[+] Installed $IRToolsRepo to $IRToolsDir ($IRFileCount files)" -ForegroundColor Green
+        if ($IRFileCount -eq 0) { throw "no files were downloaded to $IRToolsDir" }
+        if ($FileErrors -gt 0) {
+            Write-Host "[!] Installed $IRToolsRepo to $IRToolsDir with $FileErrors failed file(s) ($IRFileCount downloaded)" -ForegroundColor Yellow
+        }
+        else {
+            Write-Host "[+] Installed $IRToolsRepo to $IRToolsDir ($IRFileCount files)" -ForegroundColor Green
+        }
     }
     catch {
         Write-Host "[!] Could not install $IRToolsRepo`: $_" -ForegroundColor Yellow
-    }
-    finally {
-        Remove-Item $TempIRZip -ErrorAction SilentlyContinue
-        Remove-Item $TempIRExtract -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 #endregion
@@ -189,7 +228,7 @@ else {
 #region SECTION 5: SYSINTERNALS SUITE
 # ==============================================================================
 # SECTION 5: SYSINTERNALS SUITE
-# Download SysinternalsSuite.zip and extract it into the SysInternals folder.
+# Download SysinternalsSuite.zip and extract it into the Sysinternals folder.
 # ==============================================================================
 Write-Host
 Write-Host "[*] Sysinternals Suite..." -ForegroundColor Cyan
@@ -253,7 +292,7 @@ else {
 #region SECTION 7: SUMMARY
 # ==============================================================================
 # SECTION 7: SUMMARY
-# Print the final folder locations and the .NET runtime note.
+# Print the folder locations that were set up and the .NET runtime note.
 # ==============================================================================
 Write-Host
 Write-Host "========================================" -ForegroundColor Cyan
@@ -263,12 +302,22 @@ Write-Host
 
 Write-Host "IR Directory:     " -ForegroundColor White -NoNewline
 Write-Host $IRDir -ForegroundColor Yellow
-Write-Host "Tacos-IR-Tools:   " -ForegroundColor White -NoNewline
-Write-Host $IRToolsDir -ForegroundColor Yellow
-Write-Host "SysInternals:     " -ForegroundColor White -NoNewline
-Write-Host $SysinternalsDir -ForegroundColor Yellow
-Write-Host "Zimmerman:        " -ForegroundColor White -NoNewline
-Write-Host $ZimmermanDir -ForegroundColor Yellow
+if ($GetZimmerman -or $GetSysinternals -or $GetIRTools) {
+    Write-Host "IR Tools:         " -ForegroundColor White -NoNewline
+    Write-Host $IRToolsRoot -ForegroundColor Yellow
+}
+if ($GetIRTools) {
+    Write-Host "Tacos-IR-Tools:   " -ForegroundColor White -NoNewline
+    Write-Host $IRToolsDir -ForegroundColor Yellow
+}
+if ($GetSysinternals) {
+    Write-Host "Sysinternals:     " -ForegroundColor White -NoNewline
+    Write-Host $SysinternalsDir -ForegroundColor Yellow
+}
+if ($GetZimmerman) {
+    Write-Host "Zimmerman:        " -ForegroundColor White -NoNewline
+    Write-Host $ZimmermanDir -ForegroundColor Yellow
+}
 Write-Host
 
 # The .NET 10 builds will not run without the matching Desktop Runtime
