@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # VARIABLE BLOCK
 # Configure default paths, prompt for filepath overrides via Read-Host, and set
 # hashing and multi-threading behavior.
@@ -209,7 +209,8 @@ $WorkerScript = {
         [string[]]$Algorithms,
         [System.Collections.Concurrent.ConcurrentQueue[object]]$MatchQueue,
         [System.Collections.Concurrent.ConcurrentDictionary[int, int]]$WorkerProgress,
-        [System.Collections.Concurrent.ConcurrentDictionary[int, int]]$WorkerErrors
+        [System.Collections.Concurrent.ConcurrentDictionary[int, int]]$WorkerErrors,
+        [string]$ResolvedRoot
     )
 
     $Hashers = @{}
@@ -249,7 +250,10 @@ $WorkerScript = {
 
                     if ($TargetHashes.ContainsKey($ComputedHash)) {
                         $FileInfo = [System.IO.FileInfo]::new($FilePath)
+                        $RelParts = $FilePath.Substring($ResolvedRoot.Length).TrimStart('\') -split '\\'
+                        $HostLabel = if ($RelParts.Count -gt 1) { $RelParts[0] } else { '(root)' }
                         $MatchRecord = [pscustomobject]@{
+                            Host            = $HostLabel
                             Algorithm       = $Alg
                             MatchedHash     = $ComputedHash
                             FullName        = $FileInfo.FullName
@@ -307,7 +311,8 @@ try {
             AddArgument($ActiveAlgorithms).
             AddArgument($MatchQueue).
             AddArgument($WorkerProgress).
-            AddArgument($WorkerErrors)
+            AddArgument($WorkerErrors).
+            AddArgument($ResolvedRoot)
 
         $Workers.Add([pscustomobject]@{
             PowerShell  = $PSInstance
@@ -375,8 +380,8 @@ finally {
 
 # ==============================================================================
 # SECTION 5: SUMMARY AND RESULTS EXPORT
-# Report final scan metrics, export matches to CSV if configured, and output
-# matched records.
+# Report final scan metrics, export every hit and a per-hash summary (hash,
+# hosts, locations) to CSV if configured, and output matched records.
 # ==============================================================================
 $Stopwatch.Stop()
 
@@ -386,11 +391,30 @@ foreach ($Err in $WorkerErrors.Values) { $FinalErrors += $Err }
 Write-Host ("Scan finished in {0:hh\:mm\:ss}. Files processed: {1:N0} | Matches: {2:N0} | Unreadable files: {3:N0}" -f `
     $Stopwatch.Elapsed, $TotalFiles, $AllMatches.Count, $FinalErrors)
 
-if ($OutputCsvPath -and $AllMatches.Count -gt 0) {
-    $AllMatches | Export-Csv -LiteralPath $OutputCsvPath -NoTypeInformation -Encoding UTF8
-    Write-Host "Matches exported to: $OutputCsvPath"
-}
-
 if ($AllMatches.Count -gt 0) {
+    $ByHash = $AllMatches | Group-Object MatchedHash | ForEach-Object {
+        [pscustomobject]@{
+            MatchedHash = $_.Name
+            Algorithm   = $_.Group[0].Algorithm
+            HitCount    = $_.Count
+            Hosts       = ($_.Group.Host | Sort-Object -Unique) -join ' | '
+            Locations   = ($_.Group.FullName | Sort-Object -Unique) -join ' | '
+        }
+    } | Sort-Object HitCount -Descending
+
+    if ($OutputCsvPath) {
+        $AllMatches | Export-Csv -LiteralPath $OutputCsvPath -NoTypeInformation -Encoding UTF8
+        Write-Host "Matches exported to: $OutputCsvPath"
+
+        $SumDir  = Split-Path -Path $OutputCsvPath -Parent
+        $SumName = [System.IO.Path]::GetFileNameWithoutExtension($OutputCsvPath) + '_by_hash.csv'
+        $SummaryCsvPath = if ($SumDir) { Join-Path -Path $SumDir -ChildPath $SumName } else { $SumName }
+        $ByHash | Export-Csv -LiteralPath $SummaryCsvPath -NoTypeInformation -Encoding UTF8
+        Write-Host "Per-hash summary exported to: $SummaryCsvPath"
+    }
+
+    Write-Host "`nHashes found:"
+    $ByHash | Format-Table MatchedHash, Algorithm, HitCount, Hosts -AutoSize | Out-Host
+
     $AllMatches
 }
