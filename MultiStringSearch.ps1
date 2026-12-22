@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # VARIABLE BLOCK
 # Configure default directories, matching behavior, binary handling, and thread
 # count, then prompt for the search string and path overrides via Read-Host.
@@ -7,7 +7,8 @@ $DefaultSearchRoot = "C:\IR\KAPES"
 $DefaultOutputDir  = "C:\IR"
 
 $FileFilter          = "*"      # File wildcard filter (e.g., "*", "*.csv", "*.txt")
-$UseRegex            = $false   # $false = literal substring (/c:); $true = regex (/r)
+$SkipExtensions      = @()      # e.g. @('.dll','.exe'); empty = search every file. Skipped files are coverage gaps, so the count is reported.
+$UseRegex            = $false   # $false = literal substring (/c:); $true = regex (/r). In text files regex is evaluated per line (first match per line).
 $SkipBinaryFiles     = $false   # $true = skip binary files (/p); $false = scan ASCII + UTF-16LE in binaries
 $MaxHitsPerFile      = 0        # 0 = all hits per file; set to 1 for filename-level discovery (/m)
 $MaxConsoleHits      = 200      # Cap live console [MATCH] lines to prevent terminal scroll lag (0 = unlimited)
@@ -77,8 +78,8 @@ if ($OutputCsvPath) {
 
 # ==============================================================================
 # SECTION 2: RECURSIVE FILE ENUMERATION
-# Walk subdirectories iteratively (/s equivalent), apply FileFilter and size
-# limits, include hidden/system files, and populate the work queue.
+# Walk subdirectories iteratively (/s equivalent), apply FileFilter, extension
+# and size limits, include hidden/system files, and populate the work queue.
 # ==============================================================================
 $Stopwatch       = [System.Diagnostics.Stopwatch]::StartNew()
 $FileQueue       = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
@@ -87,6 +88,14 @@ $MaxBytes        = if ($MaxFileSizeMB -gt 0) { [int64]$MaxFileSizeMB * 1MB } els
 $DirsScanned     = 0
 $DirAccessErrors = 0
 $SizeSkipped     = 0
+$ExtSkipped      = 0
+
+$SkipExtSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($Ext in $SkipExtensions) {
+    if ([string]::IsNullOrWhiteSpace($Ext)) { continue }
+    $NormalizedExt = if ($Ext.StartsWith('.')) { $Ext } else { ".$Ext" }
+    [void]$SkipExtSet.Add($NormalizedExt)
+}
 
 $ResolvedRoot = (Resolve-Path -LiteralPath $SearchRoot).ProviderPath
 $DirStack.Push($ResolvedRoot)
@@ -111,6 +120,10 @@ while ($DirStack.Count -gt 0) {
 
     try {
         foreach ($File in $DirInfo.GetFiles($FileFilter)) {
+            if ($SkipExtSet.Count -gt 0 -and $SkipExtSet.Contains($File.Extension)) {
+                $ExtSkipped++
+                continue
+            }
             if ($MaxBytes -gt 0 -and $File.Length -gt $MaxBytes) {
                 $SizeSkipped++
                 continue
@@ -136,8 +149,8 @@ while ($DirStack.Count -gt 0) {
 }
 
 $TotalFiles = $FileQueue.Count
-Write-Host ("Enumeration complete: {0:N0} files queued across {1:N0} directories under '{2}' (Directory errors: {3:N0}, Size skipped: {4:N0})." -f `
-    $TotalFiles, $DirsScanned, $ResolvedRoot, $DirAccessErrors, $SizeSkipped)
+Write-Host ("Enumeration complete: {0:N0} files queued across {1:N0} directories under '{2}' (Directory errors: {3:N0}, Size skipped: {4:N0}, Extension skipped: {5:N0})." -f `
+    $TotalFiles, $DirsScanned, $ResolvedRoot, $DirAccessErrors, $SizeSkipped, $ExtSkipped)
 
 if ($TotalFiles -eq 0) {
     Write-Progress -Id 1 -Activity "Enumerating Directory Structure" -Completed
