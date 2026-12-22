@@ -3,48 +3,40 @@
 # Configure default directories, matching behavior, binary handling, and thread
 # count, then prompt for the search string and path overrides via Read-Host.
 # ==============================================================================
-$DefaultSearchRoot = "C:\IR\KAPES"
-$DefaultOutputDir  = "C:\IR"
+function Read-Default {
+    param([string]$Prompt, $Default)
+    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
+    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
+    if ($Default -is [int])  { return [int]$r }
+    return $r
+}
 
-$FileFilter          = "*"      # File wildcard filter (e.g., "*", "*.csv", "*.txt")
-$SkipExtensions      = @()      # e.g. @('.dll','.exe'); empty = search every file. Skipped files are coverage gaps, so the count is reported.
-$UseRegex            = $false   # $false = literal substring (/c:); $true = regex (/r). In text files regex is evaluated per line (first match per line).
-$SkipBinaryFiles     = $false   # $true = skip binary files (/p); $false = scan ASCII + UTF-16LE in binaries
-$MaxHitsPerFile      = 0        # 0 = all hits per file; set to 1 for filename-level discovery (/m)
-$MaxConsoleHits      = 200      # Cap live console [MATCH] lines to prevent terminal scroll lag (0 = unlimited)
-$ContextSnippetChars = 240      # Maximum snippet length saved per match for readable console/CSV rows
-$MaxThreads          = [Environment]::ProcessorCount
-$SkipReparsePoints   = $true    # Skip NTFS junctions/symlinks to prevent recursion loops
-$MaxFileSizeMB       = 0        # 0 = no limit; set > 0 to skip files larger than N MB
+$DefaultInputDir = 'E:\IR\KAPES'
+$DefaultOutDir   = 'E:\IR\out'
 
 $SearchString = [string](Read-Host "Enter search string (case-insensitive)")
-if ([string]::IsNullOrEmpty($SearchString)) {
-    throw "Search string cannot be empty."
-}
+if ([string]::IsNullOrEmpty($SearchString)) { throw "Search string cannot be empty." }
 
-# Sanitize search term for use in the default CSV filename
+$SearchRoot          = Read-Default 'INPUT folder to search recursively'                                   $DefaultInputDir
+$OutDir              = Read-Default "OUTPUT folder for the results CSV ('none' = print to console only)"   $DefaultOutDir
+$FileFilter          = Read-Default 'Include filter: only search files matching this wildcard (* = all, *.csv = CSVs only)' '*'
+$SkipExtensions      = @((Read-Default 'Exclude extensions, comma-separated, e.g. .dll,.exe (blank = exclude none)' '') -split ',' |
+                         ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$UseRegex            = Read-Default 'Treat the search string as a regex? (true = regex, false = literal text)' $false
+$SkipBinaryFiles     = Read-Default 'Skip binary files? (false = also scan binaries for ASCII and UTF-16 strings)' $false
+$MaxHitsPerFile      = Read-Default 'Max hits recorded per file (0 = all, 1 = just list which files match)' 0
+$MaxConsoleHits      = Read-Default 'Max matches printed to console (0 = unlimited; CSV still gets all)'  200
+$ContextSnippetChars = Read-Default 'Snippet length: characters of context saved around each match'        240
+$MaxThreads          = Read-Default 'Worker threads (default = CPU core count)'                             ([Environment]::ProcessorCount)
+$SkipReparsePoints   = Read-Default 'Skip junctions/symlinks (reparse points) to avoid loops? (true recommended)' $true
+$MaxFileSizeMB       = Read-Default 'Skip files larger than N MB (0 = no limit)'                            0
+
 $SafeSearchTerm = (($SearchString.Split([System.IO.Path]::GetInvalidFileNameChars()) -join '_') -replace '\s+', '_' -replace '_+', '_').Trim('_', '.')
-if ($SafeSearchTerm.Length -gt 60) {
-    $SafeSearchTerm = $SafeSearchTerm.Substring(0, 60).TrimEnd('_', '.')
-}
-if ([string]::IsNullOrWhiteSpace($SafeSearchTerm)) {
-    $SafeSearchTerm = "query"
-}
-$DefaultOutputCsvPath = [System.IO.Path]::Combine($DefaultOutputDir, ("findstr_matches_{0}.csv" -f $SafeSearchTerm))
+if ($SafeSearchTerm.Length -gt 60) { $SafeSearchTerm = $SafeSearchTerm.Substring(0, 60).TrimEnd('_', '.') }
+if ([string]::IsNullOrWhiteSpace($SafeSearchTerm)) { $SafeSearchTerm = 'query' }
 
-$InputSearchRoot = ([string](Read-Host "Enter target folder to scan [$DefaultSearchRoot]")).Trim().Trim('"', "'")
-$SearchRoot      = if ([string]::IsNullOrWhiteSpace($InputSearchRoot)) { $DefaultSearchRoot } else { $InputSearchRoot }
-
-$InputOutputCsv = ([string](Read-Host "Enter CSV output path, or 'none' to disable [$DefaultOutputCsvPath]")).Trim().Trim('"', "'")
-$OutputCsvPath  = if ([string]::IsNullOrWhiteSpace($InputOutputCsv)) {
-    $DefaultOutputCsvPath
-}
-elseif ($InputOutputCsv -ieq 'none') {
-    ""
-}
-else {
-    $InputOutputCsv
-}
+$OutputCsvPath = if ($OutDir -ieq 'none') { '' } else { Join-Path $OutDir "findstr_matches_$SafeSearchTerm.csv" }
 
 # ==============================================================================
 # SECTION 1: INPUT, REGEX, AND MOUNT VALIDATION

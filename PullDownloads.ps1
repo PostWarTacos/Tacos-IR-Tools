@@ -2,18 +2,25 @@
 # VARIABLE BLOCK
 # Prompt for KAPE root and combined CSV output path (press Enter for defaults).
 # ==============================================================================
-$DefaultKapeRoot      = 'C:\IR\KAPES'
-$DefaultOutputCsvPath = 'C:\IR\WebBrowser_Downloads.csv'
+function Read-Default {
+    param([string]$Prompt, $Default)
+    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
+    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
+    if ($Default -is [int])  { return [int]$r }
+    return $r
+}
 
-$InputKapeRoot = (Read-Host "KAPE scans root folder [Default: $DefaultKapeRoot]").Trim().Trim('"').Trim("'")
-$KapeRoot      = if ([string]::IsNullOrWhiteSpace($InputKapeRoot)) { $DefaultKapeRoot } else { $InputKapeRoot }
+$DefaultInputDir = 'E:\IR\KAPES'
+$DefaultOutDir   = 'E:\IR\out'
 
-$InputOutCsv   = (Read-Host "Combined output CSV path [Default: $DefaultOutputCsvPath]").Trim().Trim('"').Trim("'")
-$OutputCsvPath = if ([string]::IsNullOrWhiteSpace($InputOutCsv)) { $DefaultOutputCsvPath } else { $InputOutCsv }
+$KapeRoot           = Read-Default 'INPUT folder containing per-host KAPE output'                $DefaultInputDir
+$OutDir             = Read-Default 'OUTPUT folder for the combined downloads CSV'                $DefaultOutDir
+$WebBrowsersSubPath = Read-Default 'Subfolder under each KAPE scan that holds browser module output' 'module_output\WebBrowsers'
+$CsvFileFilter      = Read-Default 'Include filter for the BrowserDownloadsView CSV file names'  'BrowserDownloadsView*.csv'
+$SucceededOnly      = Read-Default "Keep only 'Succeeded' downloads? (true = drop Canceled)"     $false
 
-$WebBrowsersSubPath = 'module_output\WebBrowsers'
-$CsvFileFilter      = 'BrowserDownloadsView*.csv'
-$SucceededOnly      = $false   # Set $true to exclude 'Canceled' rows
+$OutputCsvPath = Join-Path $OutDir 'WebBrowser_Downloads.csv'
 
 # ==============================================================================
 # SECTION 1: VALIDATION AND OFFLINE KAPE DISCOVERY

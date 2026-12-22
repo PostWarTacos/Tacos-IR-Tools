@@ -3,31 +3,27 @@
 # Configure default paths, prompt for filepath overrides via Read-Host, and set
 # hashing and multi-threading behavior.
 # ==============================================================================
-$DefaultHashListPath  = "C:\IR\hashes.txt"
-$DefaultSearchRoot    = "C:\IR\KAPES"
-$DefaultOutputCsvPath = "C:\IR\hash_matches.csv"
-
-$HashAlgorithm     = "Auto"                      # "Auto", "MD5", "SHA1", "SHA256", "SHA384", or "SHA512"
-$MaxThreads        = [Environment]::ProcessorCount
-$SkipReparsePoints = $true                       # Skip NTFS junctions/symlinks to prevent recursion loops
-$MaxFileSizeMB     = 0                           # 0 = no limit; set > 0 to skip files larger than N MB
-
-$InputHashList = ([string](Read-Host "Enter path to hash list [$DefaultHashListPath]")).Trim().Trim('"', "'")
-$HashListPath  = if ([string]::IsNullOrWhiteSpace($InputHashList)) { $DefaultHashListPath } else { $InputHashList }
-
-$InputSearchRoot = ([string](Read-Host "Enter target folder to scan [$DefaultSearchRoot]")).Trim().Trim('"', "'")
-$SearchRoot      = if ([string]::IsNullOrWhiteSpace($InputSearchRoot)) { $DefaultSearchRoot } else { $InputSearchRoot }
-
-$InputOutputCsv = ([string](Read-Host "Enter CSV output path, or 'none' to disable [$DefaultOutputCsvPath]")).Trim().Trim('"', "'")
-$OutputCsvPath  = if ([string]::IsNullOrWhiteSpace($InputOutputCsv)) {
-    $DefaultOutputCsvPath
+function Read-Default {
+    param([string]$Prompt, $Default)
+    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
+    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
+    if ($Default -is [int])  { return [int]$r }
+    return $r
 }
-elseif ($InputOutputCsv -ieq 'none') {
-    ""
-}
-else {
-    $InputOutputCsv
-}
+
+$DefaultInputDir = 'E:\IR\KAPES'
+$DefaultOutDir   = 'E:\IR\out'
+
+$HashListPath      = Read-Default 'Hash list file (one hash per line, # = comment)'                       'D:\IR\hashes.txt'
+$SearchRoot        = Read-Default 'INPUT folder to hash recursively'                                      $DefaultInputDir
+$OutDir            = Read-Default "OUTPUT folder for match CSVs ('none' = no CSV)"                        $DefaultOutDir
+$HashAlgorithm     = Read-Default 'Hash algorithm: Auto (detect by hash length), MD5, SHA1, SHA256, SHA384, SHA512' 'Auto'
+$MaxThreads        = Read-Default 'Worker threads (default = CPU core count)'                             ([Environment]::ProcessorCount)
+$SkipReparsePoints = Read-Default 'Skip junctions/symlinks (reparse points) to avoid loops? (true recommended)' $true
+$MaxFileSizeMB     = Read-Default 'Skip files larger than N MB (0 = no limit)'                            0
+
+$OutputCsvPath = if ($OutDir -ieq 'none') { '' } else { Join-Path $OutDir 'hash_matches.csv' }
 
 # ==============================================================================
 # SECTION 1: PATH AND MOUNT VALIDATION

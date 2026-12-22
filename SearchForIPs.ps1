@@ -1,10 +1,26 @@
-$Root   = 'C:\IR\KAPES'
-$OutDir = 'C:\IR'
+function Read-Default {
+    param([string]$Prompt, $Default)
+    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
+    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
+    if ($Default -is [int])  { return [int]$r }
+    return $r
+}
+
+$DefaultInputDir = 'E:\IR\KAPES'
+$DefaultOutDir   = 'E:\IR\out'
+
+$Root   = Read-Default 'INPUT folder; all *.csv files under it are scanned for external IPs' $DefaultInputDir
+$OutDir = Read-Default 'OUTPUT folder for external_ips summary, detail, and skipped CSVs'     $DefaultOutDir
 $OutSummary = Join-Path $OutDir 'external_ips_summary.csv'
 $OutDetail  = Join-Path $OutDir 'external_ips_detail.csv'
 $OutSkipped = Join-Path $OutDir 'external_ips_skipped.csv'
 
 [void](New-Item -Path $OutDir -ItemType Directory -Force)
+$OutDetail  = Join-Path $OutDir 'external_ips_detail.csv'
+$OutSkipped = Join-Path $OutDir 'external_ips_skipped.csv'
+
+
 
 # Strict octets (no leading zeros) with boundary guards that reject 5+ octet strings,
 # v1.2.3.4, foo-1.2.3.4, and 1.2.3.4.beta

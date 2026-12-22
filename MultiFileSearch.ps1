@@ -4,75 +4,39 @@
 # thread count, then prompt via Read-Host and append the sanitized search term
 # to the CSV output filename.
 # ==============================================================================
-$DefaultSearchRoot    = "C:\IR\KAPES"
-$DefaultOutputCsvPath = "C:\IR\filename_matches.csv"
+function Read-Default {
+    param([string]$Prompt, $Default)
+    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
+    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
+    if ($Default -is [int])  { return [int]$r }
+    return $r
+}
 
-$ExactMatchOnly       = $false   # $false = substring match when no */? wildcards given; $true = exact Name match
-$UseRegex             = $false   # $false = wildcard/literal matching; $true = case-insensitive regex
-$MatchFullPath        = $false   # $false = match against file/folder Name only; $true = match against FullName
-$IncludeDirectories   = $false   # $false = match files only; $true = also match directory names
-$ComputeSha256        = $false   # $true = compute SHA256 hash on matched files only (runs as a parallel stage after the search)
-$MaxConsoleHits       = 200      # Cap live console [MATCH] lines to prevent terminal scroll lag (0 = unlimited)
-$MaxThreads           = [Environment]::ProcessorCount
-$MaxDepth             = 0        # 0 = unlimited; N = descend at most N levels below the target folder
-$SkipReparsePoints    = $true    # Skip NTFS junctions/symlinks to prevent recursion loops
+$DefaultInputDir = 'E:\IR\KAPES'
+$DefaultOutDir   = 'E:\IR\out'
 
 $SearchPattern = ([string](Read-Host "Enter filename or wildcard pattern (case-insensitive)")).Trim().Trim('"')
-if ([string]::IsNullOrWhiteSpace($SearchPattern)) {
-    throw "Filename search pattern cannot be empty."
-}
+if ([string]::IsNullOrWhiteSpace($SearchPattern)) { throw "Filename search pattern cannot be empty." }
 
-# Sanitize the search term for safe inclusion in a Windows CSV filename
+$SearchRoot         = Read-Default 'INPUT folder to search recursively'                                   $DefaultInputDir
+$OutDir             = Read-Default "OUTPUT folder for the results CSV ('none' = print to console only)"   $DefaultOutDir
+$ExactMatchOnly     = Read-Default 'Exact name match only? (false = substring match when no * or ? used)' $false
+$UseRegex           = Read-Default 'Treat the pattern as a regex? (true = regex, false = literal/wildcard)' $false
+$MatchFullPath      = Read-Default 'Match against the full path instead of just the file/folder name?'     $false
+$IncludeDirectories = Read-Default 'Also match folder names, not just files?'                              $false
+$ComputeSha256      = Read-Default 'Compute SHA256 for matched files?'                                     $false
+$MaxConsoleHits     = Read-Default 'Max matches printed to console (0 = unlimited; CSV still gets all)'    200
+$MaxThreads         = Read-Default 'Worker threads (default = CPU core count)'                             ([Environment]::ProcessorCount)
+$MaxDepth           = Read-Default 'Max folder depth below input folder (0 = unlimited)'                   0
+$SkipReparsePoints  = Read-Default 'Skip junctions/symlinks (reparse points) to avoid loops? (true recommended)' $true
+
 $InvalidCharsRegex = '[{0}\s]+' -f [regex]::Escape((-join [System.IO.Path]::GetInvalidFileNameChars()))
 $SafeSearchTerm    = ([regex]::Replace($SearchPattern, $InvalidCharsRegex, '_')).Trim('_', '.')
-if ($SafeSearchTerm.Length -gt 60) {
-    $SafeSearchTerm = $SafeSearchTerm.Substring(0, 60).TrimEnd('_', '.')
-}
-if ([string]::IsNullOrWhiteSpace($SafeSearchTerm)) {
-    $SafeSearchTerm = 'wildcard'
-}
+if ($SafeSearchTerm.Length -gt 60) { $SafeSearchTerm = $SafeSearchTerm.Substring(0, 60).TrimEnd('_', '.') }
+if ([string]::IsNullOrWhiteSpace($SafeSearchTerm)) { $SafeSearchTerm = 'wildcard' }
 
-$DefaultCsvDir  = Split-Path -Path $DefaultOutputCsvPath -Parent
-$DefaultCsvBase = [System.IO.Path]::GetFileNameWithoutExtension($DefaultOutputCsvPath)
-$DefaultCsvExt  = [System.IO.Path]::GetExtension($DefaultOutputCsvPath)
-if ([string]::IsNullOrEmpty($DefaultCsvExt)) { $DefaultCsvExt = '.csv' }
-
-$TaggedDefaultName    = "{0}_{1}{2}" -f $DefaultCsvBase, $SafeSearchTerm, $DefaultCsvExt
-$TaggedDefaultCsvPath = if ($DefaultCsvDir) {
-    Join-Path -Path $DefaultCsvDir -ChildPath $TaggedDefaultName
-}
-else {
-    $TaggedDefaultName
-}
-
-$InputSearchRoot = ([string](Read-Host "Enter target folder to scan [$DefaultSearchRoot]")).Trim().Trim('"', "'")
-$SearchRoot      = if ([string]::IsNullOrWhiteSpace($InputSearchRoot)) { $DefaultSearchRoot } else { $InputSearchRoot }
-
-$InputOutputCsv = ([string](Read-Host "Enter CSV output path, or 'none' to disable [$TaggedDefaultCsvPath]")).Trim().Trim('"', "'")
-$OutputCsvPath  = if ([string]::IsNullOrWhiteSpace($InputOutputCsv)) {
-    $TaggedDefaultCsvPath
-}
-elseif ($InputOutputCsv -ieq 'none') {
-    ""
-}
-elseif ($InputOutputCsv.EndsWith('\') -or $InputOutputCsv.EndsWith('/') -or (Test-Path -LiteralPath $InputOutputCsv -PathType Container)) {
-    Join-Path -Path $InputOutputCsv -ChildPath $TaggedDefaultName
-}
-else {
-    $CustomDir  = Split-Path -Path $InputOutputCsv -Parent
-    $CustomBase = [System.IO.Path]::GetFileNameWithoutExtension($InputOutputCsv)
-    $CustomExt  = [System.IO.Path]::GetExtension($InputOutputCsv)
-    if ([string]::IsNullOrEmpty($CustomExt)) { $CustomExt = '.csv' }
-
-    $TaggedCustomName = if ($CustomBase.EndsWith("_$SafeSearchTerm", [System.StringComparison]::OrdinalIgnoreCase)) {
-        "{0}{1}" -f $CustomBase, $CustomExt
-    }
-    else {
-        "{0}_{1}{2}" -f $CustomBase, $SafeSearchTerm, $CustomExt
-    }
-
-    if ($CustomDir) { Join-Path -Path $CustomDir -ChildPath $TaggedCustomName } else { $TaggedCustomName }
-}
+$OutputCsvPath = if ($OutDir -ieq 'none') { '' } else { Join-Path $OutDir "filename_matches_$SafeSearchTerm.csv" }
 
 # ==============================================================================
 # SECTION 1: INPUT, PATTERN, AND MOUNT VALIDATION

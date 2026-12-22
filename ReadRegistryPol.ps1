@@ -1,9 +1,22 @@
-﻿# ==============================================================================
+﻿function Read-Default {
+    param([string]$Prompt, $Default)
+    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
+    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
+    if ($Default -is [int])  { return [int]$r }
+    return $r
+}
+
+$DefaultInputDir = 'E:\IR\KAPES'
+$DefaultOutDir   = 'E:\IR\out'
+
+# ==============================================================================
 # Variable Block
 # ==============================================================================
-$EvidencePath  = "C:\Cases\Evidence\Registry.pol" # File path or KAPE root folder
-$OutputCsvPath = "C:\Cases\Output\RegistryPol_Forensics.csv"
-$ShowGridView  = $true
+$EvidencePath = Read-Default 'INPUT: a single Registry.pol file, or a folder to search recursively for *.pol' $DefaultInputDir
+$OutDir       = Read-Default 'OUTPUT folder for RegistryPol_Forensics.csv'                       $DefaultOutDir
+$ShowGridView = Read-Default 'Open results in Out-GridView when finished?'    $true
+$OutputCsvPath = Join-Path $OutDir 'RegistryPol_Forensics.csv'
 
 # ==============================================================================
 # Lookup Tables and Ransomware / Persistence Indicators

@@ -3,14 +3,25 @@
   No mounting, no hive loading, no admin required.
 #>
 
-# ================= Variables =================
-$KapeRoot  = 'C:\IR\KAPES'      # Parent folder holding all per-host KAPE output
-$OutDir    = 'C:\IR'            # Combined results, summary, step log
-$HostDepth = 1                  # Folder levels under $KapeRoot that identify the host (used when a CSV has no Computer column)
+function Read-Default {
+    param([string]$Prompt, $Default)
+    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
+    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
+    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
+    if ($Default -is [int])  { return [int]$r }
+    return $r
+}
 
-# Time window (UTC)
-$StartUtc  = [datetime]::SpecifyKind([datetime]'2026-09-01 00:00:00','Utc')
-$EndUtc    = [datetime]::SpecifyKind([datetime]'2026-12-08 23:59:59','Utc')
+$DefaultInputDir = 'E:\IR\KAPES'
+$DefaultOutDir   = 'E:\IR\out'
+
+# ================= Variables =================
+$KapeRoot  = Read-Default 'INPUT folder containing per-host KAPE CSV output (EvtxECmd/RECmd)'   $DefaultInputDir
+$OutDir    = Read-Default 'OUTPUT folder for triage CSVs, step log, and transcript'             $DefaultOutDir
+$HostDepth = Read-Default 'Host depth: folder levels under input that name the host (used when a CSV lacks a Computer column)' 1
+$StartUtc  = [datetime]::SpecifyKind([datetime](Read-Default 'Time window START (UTC, yyyy-MM-dd HH:mm:ss)' '2026-09-01 00:00:00'), 'Utc')
+$EndUtc    = [datetime]::SpecifyKind([datetime](Read-Default 'Time window END (UTC, yyyy-MM-dd HH:mm:ss)'   '2026-12-08 23:59:59'), 'Utc')
+
 
 # Dedicated outputs (software install/uninstall, registry access, Sysmon registry)
 $MsiIds    = 11707,11708,11724,11725,1033,1034,1022,1035,1036,1040,1042   # Provider MsiInstaller
