@@ -5,7 +5,7 @@ PowerShell scripts for offline incident response triage of KAPE collections and 
 ## Conventions
 
 - Each script prompts with `Read-Host` and shows a default in brackets. Press Enter to accept it.
-- Default input folder: `E:\IR\KAPES`. Default output folder: `E:\IR\out`.
+- Default input folder: "$env:USERPROFILE\_IR\KAPES". Default output folder: "$env:USERPROFILE\_IR\out".
 - Quotes pasted from Explorer are stripped automatically.
 - Where an output folder prompt accepts `none`, no CSV is written (console or pipeline output only).
 - Evidence files are opened with `FileAccess.Read` and shared access. Unreadable files are counted, not fatal.

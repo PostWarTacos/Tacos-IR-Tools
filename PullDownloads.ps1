@@ -19,8 +19,8 @@ PullDownloads.ps1
     to a single CSV.
 
 .NOTES
-    Input : KAPE root with per-host scans (default E:\IR\KAPES)
-    Output: WebBrowser_Downloads.csv (default E:\IR\out)
+    Input : KAPE root with per-host scans (default "$env:USERPROFILE\_IR\KAPES")
+    Output: WebBrowser_Downloads.csv (default "$env:USERPROFILE\_IR\out")
     Admin : not required
     Safety: read-only; captured files are opened with shared read access
     Option: 'Succeeded only' drops Canceled and other non-Succeeded rows
@@ -42,8 +42,8 @@ function Read-Default {
     return $r
 }
 
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
+$DefaultInputDir = "$env:USERPROFILE\_IR\KAPES"
+$DefaultOutDir   = "$env:USERPROFILE\_IR\out"
 
 $KapeRoot           = Read-Default 'INPUT folder containing per-host KAPE output'                $DefaultInputDir
 $OutDir             = Read-Default 'OUTPUT folder for the combined downloads CSV'                $DefaultOutDir

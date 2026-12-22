@@ -22,8 +22,8 @@ MultiStringSearch.ps1
     to the pipeline.
 
 .NOTES
-    Input : folder to search (default E:\IR\KAPES)
-    Output: findstr_matches_*.csv (default E:\IR\out; 'none' = console only)
+    Input : folder to search (default "$env:USERPROFILE\_IR\KAPES")
+    Output: findstr_matches_*.csv (default "$env:USERPROFILE\_IR\out"; 'none' = console only)
     Admin : not required (unreadable files are counted, not fatal)
     Safety: read-only; files are opened with FileAccess.Read and shared access
     Limit : a binary hit is reported once per encoding view it appears in
@@ -46,8 +46,8 @@ function Read-Default {
     return $r
 }
 
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
+$DefaultInputDir = "$env:USERPROFILE\_IR\KAPES"
+$DefaultOutDir   = "$env:USERPROFILE\_IR\out"
 
 $SearchString = [string](Read-Host "Enter search string (case-insensitive)")
 if ([string]::IsNullOrEmpty($SearchString)) { throw "Search string cannot be empty." }

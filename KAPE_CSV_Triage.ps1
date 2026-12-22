@@ -21,8 +21,8 @@ KAPE_CSV_Triage.ps1
     A step log and a transcript are also written to the output folder.
 
 .NOTES
-    Input : per-host KAPE CSV folders (default E:\IR\KAPES)
-    Output: triage CSVs, Step.log, Transcript_*.txt (default E:\IR\out)
+    Input : per-host KAPE CSV folders (default "$env:USERPROFILE\_IR\KAPES")
+    Output: triage CSVs, Step.log, Transcript_*.txt (default "$env:USERPROFILE\_IR\out")
     Admin : not required
 #>
 
@@ -38,8 +38,8 @@ function Read-Default {
     return $r
 }
 
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
+$DefaultInputDir = "$env:USERPROFILE\_IR\KAPES"
+$DefaultOutDir   = "$env:USERPROFILE\_IR\out"
 #endregion
 
 #region SECTION 1: VARIABLES AND EVENT FILTERS

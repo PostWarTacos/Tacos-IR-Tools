@@ -17,8 +17,8 @@ MultiHashSearch.ps1
       - hash_matches_by_hash.csv  One row per hash: hit count, hosts, paths
 
 .NOTES
-    Input : hash list file + folder to hash (default E:\IR\KAPES)
-    Output: CSVs in the output folder (default E:\IR\out; 'none' = no CSV)
+    Input : hash list file + folder to hash (default "$env:USERPROFILE\_IR\KAPES")
+    Output: CSVs in the output folder (default "$env:USERPROFILE\_IR\out"; 'none' = no CSV)
     Admin : not required (unreadable files are counted, not fatal)
     Safety: files are opened read-only with shared access
     Host  : the first folder under the input root is reported as the host
@@ -41,8 +41,8 @@ function Read-Default {
     return $r
 }
 
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
+$DefaultInputDir = "$env:USERPROFILE\_IR\KAPES"
+$DefaultOutDir   = "$env:USERPROFILE\_IR\out"
 
 $HashListPath      = Read-Default 'Hash list file (one hash per line, # = comment)'                       'D:\IR\hashes.txt'
 $SearchRoot        = Read-Default 'INPUT folder to hash recursively'                                      $DefaultInputDir

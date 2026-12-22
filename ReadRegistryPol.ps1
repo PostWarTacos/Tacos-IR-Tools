@@ -17,8 +17,8 @@ ReadRegistryPol.ps1
     optionally be opened in Out-GridView.
 
 .NOTES
-    Input : a Registry.pol file or a folder (default E:\IR\KAPES)
-    Output: RegistryPol_Forensics.csv (default E:\IR\out)
+    Input : a Registry.pol file or a folder (default "$env:USERPROFILE\_IR\KAPES")
+    Output: RegistryPol_Forensics.csv (default "$env:USERPROFILE\_IR\out")
     Admin : not required
     Safety: files are opened with FileAccess.Read and never modified
 #>
@@ -35,8 +35,8 @@ function Read-Default {
     return $r
 }
 
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
+$DefaultInputDir = "$env:USERPROFILE\_IR\KAPES"
+$DefaultOutDir   = "$env:USERPROFILE\_IR\out"
 #endregion
 
 #region SECTION 1: VARIABLE BLOCK

@@ -18,8 +18,8 @@ MultiFileSearch.ps1
     filename_matches_<sanitized pattern>.csv or returned to the pipeline.
 
 .NOTES
-    Input : folder to search (default E:\IR\KAPES)
-    Output: filename_matches_*.csv (default E:\IR\out; 'none' = console only)
+    Input : folder to search (default "$env:USERPROFILE\_IR\KAPES")
+    Output: filename_matches_*.csv (default "$env:USERPROFILE\_IR\out"; 'none' = console only)
     Admin : not required (unreadable folders are counted, not fatal)
     Safety: read-only; files are opened with FileAccess.Read only for hashing
 #>
@@ -42,8 +42,8 @@ function Read-Default {
     return $r
 }
 
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
+$DefaultInputDir = "$env:USERPROFILE\_IR\KAPES"
+$DefaultOutDir   = "$env:USERPROFILE\_IR\out"
 
 $SearchPattern = ([string](Read-Host "Enter filename or wildcard pattern (case-insensitive)")).Trim().Trim('"')
 if ([string]::IsNullOrWhiteSpace($SearchPattern)) { throw "Filename search pattern cannot be empty." }

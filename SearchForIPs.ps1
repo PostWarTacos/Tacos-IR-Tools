@@ -17,8 +17,8 @@ SearchForIPs.ps1
       - external_ips_skipped.csv  Version-like matches (only if any exist)
 
 .NOTES
-    Input : folder containing CSVs (default E:\IR\KAPES)
-    Output: summary, detail, and skipped CSVs (default E:\IR\out)
+    Input : folder containing CSVs (default "$env:USERPROFILE\_IR\KAPES")
+    Output: summary, detail, and skipped CSVs (default "$env:USERPROFILE\_IR\out")
     Admin : not required
     Limits: IPv4 only; the saved line text is truncated to 300 characters
 #>
@@ -42,8 +42,8 @@ function Read-Default {
 # Prompt for the input and output folders, build the three output file paths,
 # and create the output folder if it does not exist.
 # ==============================================================================
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
+$DefaultInputDir = "$env:USERPROFILE\_IR\KAPES"
+$DefaultOutDir   = "$env:USERPROFILE\_IR\out"
 
 $Root   = Read-Default 'INPUT folder; all *.csv files under it are scanned for external IPs' $DefaultInputDir
 $OutDir = Read-Default 'OUTPUT folder for external_ips summary, detail, and skipped CSVs'     $DefaultOutDir
