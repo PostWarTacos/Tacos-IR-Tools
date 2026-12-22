@@ -1,5 +1,13 @@
 # Tacos-IR-Tools
 
+## Quick start
+
+Run Setup-IRToolkit.ps1 from any PowerShell prompt. It builds the IR directory and downloads Tacos-IR-Tools, SysInternals, and Zimmerman tools. No git or administrator rights required. The command runs in a child process so the script's `exit` calls and preference changes do not affect your session.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/PostWarTacos/Tacos-IR-Tools/main/Setup-IRToolkit.ps1 | iex"
+```
+
 PowerShell scripts for offline incident response triage of KAPE collections and evidence shares. All scripts are interactive, read-only against evidence, and do not require administrator rights.
 
 ## Conventions
