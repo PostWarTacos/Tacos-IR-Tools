@@ -61,16 +61,35 @@ $RegIds    = 4657,4663                                                    # Chan
 $SysmonIds = 12,13,14                                                     # Channel Sysmon
 
 # Everything else of interest -> OtherEvents.csv. Channel regex -> event IDs.
+# First matching entry wins. Channel regexes are matched against the EvtxECmd Channel column.
 $Watch = @(
-  @{ Chan='^Security$';                   Ids=4624,4625,4634,4647,4648,4672,4768,4769,4771,4776,4740,4720,4722,4724,4728,4732,4756,4697,4698,4699,4702,4688,4719,5140,5145,1102 }
-  @{ Chan='^System$';                     Ids=7045,7040,7036,104,1074,6005,6006,6008 }
-  @{ Chan='TaskScheduler/Operational';    Ids=106,140,141,200,201 }
-  @{ Chan='PowerShell/Operational';       Ids=4103,4104 }
-  @{ Chan='Windows Defender/Operational';Ids=1116,1117,5001,5007,5010,5012 }
+  # Security: logon, Kerberos/NTLM, account and group changes, tasks, services, firewall, AD, devices
+  @{ Chan='^Security$';                   Ids=4624,4625,4634,4647,4648,4672,4768,4769,4771,4776,4740,4720,4722,4724,4728,4732,4756,4697,4698,4699,4702,4688,4719,5140,5145,1102,
+                                              4700,4701,4723,4725,4726,4738,4767,4729,4733,4757,4727,4731,4735,4737,
+                                              4616,4703,4673,4674,4778,4779,4946,4947,4948,4950,
+                                              4662,5136,4741,4742,4964,4649,4765,4766,4794,6416,4798,4799 }
+  # System: service control, crashes, shutdown, unexpected reboot
+  @{ Chan='^System$';                     Ids=7045,7040,7036,104,1074,6005,6006,6008,7034,7031,7030,7023,7024,41,1001 }
+  @{ Chan='TaskScheduler/Operational';    Ids=106,140,141,200,201,100,102,129,142 }
+  @{ Chan='PowerShell/Operational';       Ids=4100,4103,4104,4105,4106 }
+  # Classic Windows PowerShell log (catches PowerShell v2 downgrade); anchored to avoid matching the Operational log
+  @{ Chan='^Windows PowerShell$';         Ids=400,403,600,800 }
+  @{ Chan='Windows Defender/Operational';Ids=1116,1117,5001,5007,5010,5012,1006,1007,1008,1015,1118,1119,5004,5008,1121,1122 }
   @{ Chan='RemoteConnectionManager';      Ids=1149 }
-  @{ Chan='LocalSessionManager';          Ids=21,22,24,25 }
-  @{ Chan='WMI-Activity/Operational';     Ids=5857,5860,5861 }
-  @{ Chan='Sysmon';                       Ids=1,3,8,10,11,19,20,21,22,23 }
+  @{ Chan='RdpCoreTS';                    Ids=98,131,148 }
+  @{ Chan='TerminalServices-RDPClient/Operational'; Ids=1024,1102 }
+  @{ Chan='LocalSessionManager';          Ids=21,22,23,24,25,39,40 }
+  @{ Chan='WMI-Activity/Operational';     Ids=5857,5858,5860,5861 }
+  @{ Chan='WinRM/Operational';            Ids=6,91,168 }
+  @{ Chan='Windows Firewall With Advanced Security'; Ids=2004,2005,2006,2033 }
+  @{ Chan='Bits-Client/Operational';      Ids=3,59,60,61 }
+  @{ Chan='AppLocker';                    Ids=8003,8004,8006,8007 }
+  @{ Chan='CodeIntegrity/Operational';   Ids=3033,3034,3077 }
+  @{ Chan='DriverFrameworks-UserMode/Operational'; Ids=2003,2100,2101 }
+  @{ Chan='OpenSSH/Operational';          Ids=4 }
+  @{ Chan='^Application$';                Ids=1000,1002 }
+  # Sysmon 7 (image load) intentionally omitted: very high volume
+  @{ Chan='Sysmon';                       Ids=1,2,3,5,6,8,9,10,11,15,17,18,19,20,21,22,23,25,26 }
 )
 #endregion
 
@@ -222,7 +241,11 @@ foreach ($f in $Evtx) {
                     P1=$_.PayloadData1; P2=$_.PayloadData2; P3=$_.PayloadData3
                     P4=$_.PayloadData4; P5=$_.PayloadData5; P6=$_.PayloadData6
                     LogonType=$d['LogonType']; TargetUser=$d['TargetUserName']; IpAddress=$d['IpAddress']
-                    Process=$d['NewProcessName']; CmdLine=$d['CommandLine']; Source=$f }); Bump $H 'Other'
+                    Process=$d['NewProcessName']; CmdLine=$d['CommandLine']
+                    SubjectUser=$d['SubjectUserName']; WorkstationName=$d['WorkstationName']; ProcessName=$d['ProcessName']
+                    ServiceName=$d['ServiceName']; ImagePath=$d['ImagePath']; TaskName=$d['TaskName']; ShareName=$d['ShareName']
+                    ThreatName=$d['ThreatName']; ScriptBlock=$d['ScriptBlockText']; TargetFilename=$d['TargetFilename']
+                    Source=$f }); Bump $H 'Other'
             }
         }
     }
