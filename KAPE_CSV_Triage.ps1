@@ -14,7 +14,7 @@ KAPE_CSV_Triage.ps1
       - MsiEvents.csv          MSI install/uninstall events
       - Reg4657.csv            Security 4657/4663 registry access
       - SysmonReg.csv          Sysmon 12/13/14 registry events
-      - OtherEvents.csv        Watch-list events (logon, services, tasks, etc.)
+      - OtherEvents.csv        Watch-list events; DefenderTamper=True marks Defender disable/exclusion changes
       - RegKeysModified.csv    Registry keys written inside the window
       - UninstallInWindow.csv  Uninstall keys written inside the window
       - KAPE_Triage_Summary.csv  Per-host counts
@@ -74,7 +74,8 @@ $Watch = @(
   @{ Chan='PowerShell/Operational';       Ids=4100,4103,4104,4105,4106 }
   # Classic Windows PowerShell log (catches PowerShell v2 downgrade); anchored to avoid matching the Operational log
   @{ Chan='^Windows PowerShell$';         Ids=400,403,600,800 }
-  @{ Chan='Windows Defender/Operational';Ids=1116,1117,5001,5007,5010,5012,1006,1007,1008,1015,1118,1119,5004,5008,1121,1122 }
+  # 1151 = periodic health report; emitted only when RTP/OA/IOAV/BM state changes (see Section 4)
+  @{ Chan='Windows Defender/Operational';Ids=1116,1117,5001,5007,5010,5012,1006,1007,1008,1015,1118,1119,5004,5008,1121,1122,1151 }
   @{ Chan='RemoteConnectionManager';      Ids=1149 }
   @{ Chan='RdpCoreTS';                    Ids=98,131,148 }
   @{ Chan='TerminalServices-RDPClient/Operational'; Ids=1024,1102 }
@@ -146,6 +147,20 @@ function Bump($h,$k) {
     }
     $Totals[$h].$k++
 }
+
+# Last-seen Defender protection state per host, used to emit 1151 rows only on change
+$DefState = @{}
+
+# Defender Task Scheduler noise: built-in Defender tasks launching MpCmdRun from the Platform folder
+function Test-DefenderTaskNoise($d) {
+    $task = [string]$d['TaskName']
+    if ($task -notlike '\Microsoft\Windows\Windows Defender\*') { return $false }
+    $p = [string]($d['Path'] + $d['ActionName'])
+    (-not $p) -or ($p -like 'C:\ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe*')
+}
+
+# Registry-style 5007 values that matter for tamper review
+$DefTamperRx = 'Exclusions\\(Paths|Processes|Extensions|IpAddresses)|DisableRealtimeMonitoring|DisableAntiSpyware|DisableAntiVirus|DisableBehaviorMonitoring|DisableIOAVProtection|DisableOnAccessProtection|DisableScanOnRealtimeEnable|\\Real-Time Protection\\|TamperProtection|Windows Defender\\Features\\|ASR\\Rules'
 #endregion
 
 #region SECTION 3: DISCOVER AND CLASSIFY CSVS
@@ -222,7 +237,8 @@ foreach ($f in $Evtx) {
                     $sec.Add([pscustomobject]@{
                         Host=$H; TimeUtc=$t; Id=$id; User="$($d['SubjectDomainName'])\$($d['SubjectUserName'])"
                         Process=$d['ProcessName']; Object=$d['ObjectName']; Value=$d['ObjectValueName']
-                        Op=$d['OperationType']; Old=$d['OldValue']; New=$d['NewValue']; Source=$f })
+                        Op=$d['OperationType']; Old=$d['OldValue']; New=$d['NewValue']; Source=$f
+                        RecordId=$_.EventRecordId; SourceFile=$_.SourceFile })
                     Bump $H 'Sec4657_4663'
                 }
             }
@@ -231,21 +247,40 @@ foreach ($f in $Evtx) {
                 $sys.Add([pscustomobject]@{
                     Host=$H; TimeUtc=$t; Id=$id; EventType=$d['EventType']; Image=$d['Image']
                     User=$d['User']; Target=$d['TargetObject']; Details=$d['Details']
-                    NewName=$d['NewName']; Source=$f }); Bump $H 'SysmonReg'
+                    NewName=$d['NewName']; Source=$f
+                    RecordId=$_.EventRecordId; SourceFile=$_.SourceFile }); Bump $H 'SysmonReg'
             }
             'oth' {
                 $d = Get-PayloadFields $_.Payload
+
+                # Drop built-in Defender maintenance tasks
+                if ($_.Channel -match 'TaskScheduler' -and (Test-DefenderTaskNoise $d)) { return }
+
+                # 1151: keep only when the RTP/OA/IOAV/BM state differs from the last report for this host
+                if ($id -eq 1151 -and $_.Channel -match 'Defender') {
+                    $st = "$($d['RTP state'])|$($d['OA state'])|$($d['IOAV state'])|$($d['BM state'])"
+                    if ($DefState[$H] -eq $st) { return }
+                    $DefState[$H] = $st
+                }
+
+                $ov = $d['Old Value']; $nv = $d['New Value']
                 $oth.Add([pscustomobject]@{
                     Host=$H; TimeUtc=$t; Channel=$_.Channel; Provider=$_.Provider; Id=$id; Map=$_.MapDescription
-                    User=$_.UserName; Remote=$_.RemoteHost
+                    RecordId=$_.EventRecordId; UserSid=$_.UserId; Keywords=$_.Keywords
+                    ProcId=$_.ProcessId; Hidden=$_.HiddenRecord
+                    User=$_.UserName; Remote=$_.RemoteHost; ExeInfo=$_.ExecutableInfo
                     P1=$_.PayloadData1; P2=$_.PayloadData2; P3=$_.PayloadData3
                     P4=$_.PayloadData4; P5=$_.PayloadData5; P6=$_.PayloadData6
                     LogonType=$d['LogonType']; TargetUser=$d['TargetUserName']; IpAddress=$d['IpAddress']
                     Process=$d['NewProcessName']; CmdLine=$d['CommandLine']
                     SubjectUser=$d['SubjectUserName']; WorkstationName=$d['WorkstationName']; ProcessName=$d['ProcessName']
                     ServiceName=$d['ServiceName']; ImagePath=$d['ImagePath']; TaskName=$d['TaskName']; ShareName=$d['ShareName']
-                    ThreatName=$d['ThreatName']; ScriptBlock=$d['ScriptBlockText']; TargetFilename=$d['TargetFilename']
-                    Source=$f }); Bump $H 'Other'
+                    ThreatName=$d['Threat Name']; ScriptBlock=$d['ScriptBlockText']; TargetFilename=$d['TargetFilename']
+                    OldValue=$ov; NewValue=$nv
+                    DefenderTamper=[bool](($id -in 5001,5004,5007,5010,5012) -and $_.Channel -match 'Defender' -and ("$ov $nv" -match $DefTamperRx -or $id -ne 5007))
+                    RtpState=$d['RTP state']; OaState=$d['OA state']; IoavState=$d['IOAV state']; BmState=$d['BM state']
+                    FullScanAge=$d['Last full scan age']
+                    SourceFile=$_.SourceFile; Source=$f }); Bump $H 'Other'
             }
         }
     }
