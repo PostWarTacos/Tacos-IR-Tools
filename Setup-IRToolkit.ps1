@@ -193,7 +193,7 @@ else {
         if ($Tree.truncated) { throw "repo file list was truncated by the API" }
 
         # Files only; folders are rebuilt from the file paths
-        $RepoFiles = @($Tree.tree | Where-Object { $_.type -eq 'blob' -and $_.path -notlike '.git*' })
+        $RepoFiles = @($Tree.tree | Where-Object { $_.type -eq 'blob' -and $_.path -notlike '.git*' -and $_.path -notlike 'README*' -and $_.path -notlike 'LICENSE*' -and $_.path -ne 'Setup-IRToolkit.ps1' })
         if ($RepoFiles.Count -eq 0) { throw "repo file list is empty" }
 
         $FileIndex  = 0
