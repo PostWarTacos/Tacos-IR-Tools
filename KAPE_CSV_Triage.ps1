@@ -1,27 +1,36 @@
-<#
-  KAPE CSV triage. Reads only CSVs (EvtxECmd + RECmd output) under $KapeRoot.
-  No mounting, no hive loading, no admin required.
+﻿<#
+==============================================================================
+SCRIPT:       KAPE_CSV_Triage.ps1
+PURPOSE:      Triage KAPE parsed-CSV output (EvtxECmd + RECmd) for a time window.
+DESCRIPTION:  Recursively finds CSVs under $KapeRoot, classifies them by header
+              (EvtxECmd event logs vs. RECmd registry output), filters rows to a
+              UTC time window, and splits results into focused CSVs: software
+              install/uninstall, registry access (Security 4657/4663), Sysmon
+              registry events, other watched events, modified registry keys, and
+              Uninstall keys changed in the window.
+INPUT:        $KapeRoot - parent folder holding per-host KAPE output.
+              $StartUtc / $EndUtc - time window (UTC).
+OUTPUT:       $OutDir\MsiEvents.csv, Reg4657.csv, SysmonReg.csv, OtherEvents.csv,
+              RegKeysModified.csv, UninstallInWindow.csv, Summary.csv,
+              Step.log, and a Transcript_<timestamp>.txt.
+NOTES:        Reads CSVs only. No mounting, no hive loading, no admin required.
+              Existing output CSVs are deleted at the start of each run.
+==============================================================================
 #>
 
-function Read-Default {
-    param([string]$Prompt, $Default)
-    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
-    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
-    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
-    if ($Default -is [int])  { return [int]$r }
-    return $r
-}
+# ==============================================================================
+# VARIABLE BLOCK
+# Set the KAPE root, output folder, host-detection depth, UTC time window, and
+# the event ID / channel watch lists.
+# ==============================================================================
+#region VARIABLE BLOCK
+$KapeRoot  = 'C:\IR\KAPES'      # Parent folder holding all per-host KAPE output
+$OutDir    = 'C:\IR\Out'        # Combined results, summary, step log
+$HostDepth = 1                  # Folder levels under $KapeRoot that identify the host (used when a CSV has no Computer column)
 
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
-
-# ================= Variables =================
-$KapeRoot  = Read-Default 'INPUT folder containing per-host KAPE CSV output (EvtxECmd/RECmd)'   $DefaultInputDir
-$OutDir    = Read-Default 'OUTPUT folder for triage CSVs, step log, and transcript'             $DefaultOutDir
-$HostDepth = Read-Default 'Host depth: folder levels under input that name the host (used when a CSV lacks a Computer column)' 1
-$StartUtc  = [datetime]::SpecifyKind([datetime](Read-Default 'Time window START (UTC, yyyy-MM-dd HH:mm:ss)' '2026-09-01 00:00:00'), 'Utc')
-$EndUtc    = [datetime]::SpecifyKind([datetime](Read-Default 'Time window END (UTC, yyyy-MM-dd HH:mm:ss)'   '2026-12-08 23:59:59'), 'Utc')
-
+# Time window (UTC)
+$StartUtc  = [datetime]::SpecifyKind([datetime]'2026-09-01 00:00:00','Utc')
+$EndUtc    = [datetime]::SpecifyKind([datetime]'2026-12-08 23:59:59','Utc')
 
 # Dedicated outputs (software install/uninstall, registry access, Sysmon registry)
 $MsiIds    = 11707,11708,11724,11725,1033,1034,1022,1035,1036,1040,1042   # Provider MsiInstaller
@@ -40,10 +49,17 @@ $Watch = @(
   @{ Chan='WMI-Activity/Operational';     Ids=5857,5860,5861 }
   @{ Chan='Sysmon';                       Ids=1,3,8,10,11,19,20,21,22,23 }
 )
+#endregion VARIABLE BLOCK
 
-# ================= Setup =================
+# ==============================================================================
+# SECTION 1: SETUP AND LOGGING
+# Create the output folder, start the step log and transcript, resolve the KAPE
+# root, and define the culture/style settings used for UTC timestamp parsing.
+# ==============================================================================
+#region SECTION 1: SETUP AND LOGGING
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $StepLog = "$OutDir\Step.log"
+# Append a timestamped line to the step log
 function Step([string]$m) { Add-Content -LiteralPath $StepLog -Value "$(Get-Date -Format o)  $m" }
 Start-Transcript -Path "$OutDir\Transcript_$(Get-Date -Format yyyyMMdd_HHmmss).txt" | Out-Null
 $KapeRoot = (Resolve-Path $KapeRoot).Path.TrimEnd('\')
@@ -51,7 +67,14 @@ $KapeRoot = (Resolve-Path $KapeRoot).Path.TrimEnd('\')
 
 $Inv = [Globalization.CultureInfo]::InvariantCulture
 $Sty = [Globalization.DateTimeStyles]'AssumeUniversal,AdjustToUniversal'
+#endregion SECTION 1: SETUP AND LOGGING
 
+# ==============================================================================
+# SECTION 2: HELPER FUNCTIONS
+# Timestamp conversion, host-label extraction from the path, EvtxECmd payload
+# JSON parsing, and the per-host counter used for the final summary.
+# ==============================================================================
+#region SECTION 2: HELPER FUNCTIONS
 # Timestamp string -> UTC datetime, or $null
 function ConvertTo-Utc([string]$s) {
     $d = [datetime]::MinValue
@@ -73,10 +96,11 @@ function Get-PayloadFields([string]$Payload) {
         foreach ($x in @(($Payload | ConvertFrom-Json -ErrorAction Stop).EventData.Data)) {
             if ($x.'@Name') { $h[$x.'@Name'] = $x.'#text' }
         }
-    } catch {}
+    } catch {}   # Malformed payload JSON: return what was parsed
     $h
 }
 
+# Per-host counters for Summary.csv; creates the host row on first use
 $Totals = @{}
 function Bump($h,$k) {
     if (-not $Totals[$h]) {
@@ -84,14 +108,20 @@ function Bump($h,$k) {
     }
     $Totals[$h].$k++
 }
+#endregion SECTION 2: HELPER FUNCTIONS
 
-# ================= Discover and classify CSVs (header sniffing) =================
+# ==============================================================================
+# SECTION 3: DISCOVER AND CLASSIFY CSVS
+# Sniff each CSV header to separate EvtxECmd event CSVs from RECmd registry
+# CSVs, then clear previous output files so each run starts clean.
+# ==============================================================================
+#region SECTION 3: DISCOVER AND CLASSIFY CSVS
 $Evtx = New-Object Collections.Generic.List[string]
 $Reg  = New-Object Collections.Generic.List[string]
 Get-ChildItem -LiteralPath $KapeRoot -Recurse -Force -File -Filter *.csv -ErrorAction SilentlyContinue |
   ForEach-Object {
     $hdr = Get-Content -LiteralPath $_.FullName -TotalCount 1 -ErrorAction SilentlyContinue
-    if (-not $hdr) { return }
+    if (-not $hdr) { return }   # Skip empty files
     if     ($hdr -match 'EventId' -and $hdr -match 'PayloadData1')            { $Evtx.Add($_.FullName) }
     elseif ($hdr -match 'KeyPath' -and $hdr -match 'LastWriteTimestamp')      { $Reg.Add($_.FullName) }
   }
@@ -101,8 +131,14 @@ Step "FOUND evtx=$($Evtx.Count) reg=$($Reg.Count)"
 # Fresh outputs per run
 'MsiEvents','Reg4657','SysmonReg','OtherEvents','RegKeysModified','UninstallInWindow' |
   ForEach-Object { Remove-Item -LiteralPath "$OutDir\$_.csv" -Force -ErrorAction SilentlyContinue }
+#endregion SECTION 3: DISCOVER AND CLASSIFY CSVS
 
-# ================= Event CSVs =================
+# ==============================================================================
+# SECTION 4: EVENT CSV PROCESSING (EvtxECmd)
+# Classify each event row (MSI, Security registry, Sysmon registry, other
+# watched), apply the UTC window, and append results to per-category CSVs.
+# ==============================================================================
+#region SECTION 4: EVENT CSV PROCESSING (EvtxECmd)
 foreach ($f in $Evtx) {
     Step "EVTX $f"; Write-Host "Parsing $f"
     $pathHost = Get-PathHost $f
@@ -126,6 +162,7 @@ foreach ($f in $Evtx) {
         }
         if (-not $cat) { return }
 
+        # Enforce the time window; prefer the Computer column over the path-derived host
         $t = ConvertTo-Utc $_.TimeCreated
         if (-not $t -or $t -lt $StartUtc -or $t -gt $EndUtc) { return }
         $H = if ($_.Computer) { $_.Computer } else { $pathHost }
@@ -138,6 +175,7 @@ foreach ($f in $Evtx) {
                     Source=$f }); Bump $H 'Msi'
             }
             'sec' {
+                # Keep only registry object access (4657/4663 on \REGISTRY\ paths)
                 $d = Get-PayloadFields $_.Payload
                 if ($d['ObjectName'] -like '\REGISTRY\*') {
                     $sec.Add([pscustomobject]@{
@@ -166,13 +204,20 @@ foreach ($f in $Evtx) {
             }
         }
     }
+    # Append this file's results to the combined per-category CSVs
     if ($msi.Count) { $msi | Export-Csv "$OutDir\MsiEvents.csv"   -NoTypeInformation -Append }
     if ($sec.Count) { $sec | Export-Csv "$OutDir\Reg4657.csv"     -NoTypeInformation -Append }
     if ($sys.Count) { $sys | Export-Csv "$OutDir\SysmonReg.csv"   -NoTypeInformation -Append }
     if ($oth.Count) { $oth | Export-Csv "$OutDir\OtherEvents.csv" -NoTypeInformation -Append }
 }
+#endregion SECTION 4: EVENT CSV PROCESSING (EvtxECmd)
 
-# ================= Registry CSVs (RECmd) =================
+# ==============================================================================
+# SECTION 5: REGISTRY CSV PROCESSING (RECmd)
+# Keep registry keys whose last-write time falls in the window, and separately
+# extract CurrentVersion\Uninstall keys to show software changes.
+# ==============================================================================
+#region SECTION 5: REGISTRY CSV PROCESSING (RECmd)
 foreach ($f in $Reg) {
     Step "REG $f"; Write-Host "Parsing $f"
     $H = Get-PathHost $f
@@ -193,10 +238,17 @@ foreach ($f in $Reg) {
     if ($keys.Count) { $keys | Export-Csv "$OutDir\RegKeysModified.csv"    -NoTypeInformation -Append }
     if ($uns.Count)  { $uns  | Export-Csv "$OutDir\UninstallInWindow.csv" -NoTypeInformation -Append }
 }
+#endregion SECTION 5: REGISTRY CSV PROCESSING (RECmd)
 
-# ================= Summary =================
+# ==============================================================================
+# SECTION 6: SUMMARY
+# Write the per-host counts to Summary.csv, display them, and stop the
+# transcript.
+# ==============================================================================
+#region SECTION 6: SUMMARY
 $Sum = $Totals.Values | Sort-Object Host
-$Sum | Export-Csv "$OutDir\KAPE_Triage_Summary.csv" -NoTypeInformation
+$Sum | Export-Csv "$OutDir\Summary.csv" -NoTypeInformation
 $Sum | Format-Table -AutoSize
 "Output: $OutDir"
 Stop-Transcript | Out-Null
+#endregion SECTION 6: SUMMARY

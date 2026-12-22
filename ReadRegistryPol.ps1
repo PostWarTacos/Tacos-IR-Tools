@@ -1,26 +1,36 @@
-﻿function Read-Default {
-    param([string]$Prompt, $Default)
-    $r = ([string](Read-Host "$Prompt [$Default]")).Trim().Trim('"', "'")
-    if ([string]::IsNullOrWhiteSpace($r)) { return $Default }
-    if ($Default -is [bool]) { return ($r -match '^(1|true|t|y|yes)$') }
-    if ($Default -is [int])  { return [int]$r }
-    return $r
-}
-
-$DefaultInputDir = 'E:\IR\KAPES'
-$DefaultOutDir   = 'E:\IR\out'
-
-# ==============================================================================
-# Variable Block
-# ==============================================================================
-$EvidencePath = Read-Default 'INPUT: a single Registry.pol file, or a folder to search recursively for *.pol' $DefaultInputDir
-$OutDir       = Read-Default 'OUTPUT folder for RegistryPol_Forensics.csv'                       $DefaultOutDir
-$ShowGridView = Read-Default 'Open results in Out-GridView when finished?'    $true
-$OutputCsvPath = Join-Path $OutDir 'RegistryPol_Forensics.csv'
+﻿<#
+==============================================================================
+SCRIPT:       ReadRegistryPol.ps1
+PURPOSE:      Forensic, read-only parser for Group Policy Registry.pol files.
+DESCRIPTION:  Opens one Registry.pol file (or every *.pol under a KAPE root),
+              validates the PReg header, decodes each [key;value;type;size;data]
+              record, hashes the source file, and tags records matching known
+              DFIR / ransomware / persistence policy paths.
+INPUT:        $EvidencePath  - a Registry.pol file or a folder to search.
+OUTPUT:       $OutputCsvPath - one row per policy record (CSV, UTF-8).
+              Optional Out-GridView window and console table.
+NOTES:        Files are opened FileAccess.Read with FileShare.ReadWrite so the
+              evidence is never modified. SHA256 is recorded per source file.
+              Scope (Machine/User) and GPO GUID are inferred from the path.
+==============================================================================
+#>
 
 # ==============================================================================
-# Lookup Tables and Ransomware / Persistence Indicators
+# VARIABLE BLOCK
+# Set the evidence path, CSV output path, and whether to show a grid view.
 # ==============================================================================
+#region VARIABLE BLOCK
+$EvidencePath  = "C:\Cases\Evidence\Registry.pol" # File path or KAPE root folder
+$OutputCsvPath = "C:\Cases\Output\RegistryPol_Forensics.csv"
+$ShowGridView  = $true
+#endregion VARIABLE BLOCK
+
+# ==============================================================================
+# SECTION 1: LOOKUP TABLES
+# Map numeric registry type codes (REG_SZ, REG_DWORD, etc.) to their names for
+# readable output.
+# ==============================================================================
+#region SECTION 1: LOOKUP TABLES
 $RegTypeMap = @{
     [uint32]0  = 'REG_NONE'
     [uint32]1  = 'REG_SZ'
@@ -35,23 +45,33 @@ $RegTypeMap = @{
     [uint32]10 = 'REG_RESOURCE_REQUIREMENTS_LIST'
     [uint32]11 = 'REG_QWORD'
 }
+#endregion SECTION 1: LOOKUP TABLES
 
 # ==============================================================================
-# Discover Target Evidence Files
+# SECTION 2: DISCOVER TARGET EVIDENCE FILES
+# Validate the evidence path and resolve it to a list of .pol files, either the
+# single file given or every *.pol found recursively under a folder.
 # ==============================================================================
+#region SECTION 2: DISCOVER TARGET EVIDENCE FILES
 if (-not (Test-Path -LiteralPath $EvidencePath)) {
     throw "Evidence path not found: $EvidencePath"
 }
 
+# Folder = recurse for *.pol; file = use as-is
 $PolFiles = if (Test-Path -LiteralPath $EvidencePath -PathType Container) {
     Get-ChildItem -LiteralPath $EvidencePath -Include '*.pol' -Recurse -File -Force -ErrorAction SilentlyContinue
 } else {
     Get-Item -LiteralPath $EvidencePath -Force
 }
+#endregion SECTION 2: DISCOVER TARGET EVIDENCE FILES
 
 # ==============================================================================
-# Read-Only Binary Parse and Indicator Tagging
+# SECTION 3: READ-ONLY BINARY PARSE AND INDICATOR TAGGING
+# For each file: hash it, read it into memory without locking, validate the PReg
+# header, decode every record (key, value name, type, size, data), and tag
+# records that match high-signal DFIR policy paths.
 # ==============================================================================
+#region SECTION 3: READ-ONLY BINARY PARSE AND INDICATOR TAGGING
 $Results   = [System.Collections.Generic.List[psobject]]::new()
 $Total     = @($PolFiles).Count
 $FileIndex = 0
@@ -61,7 +81,9 @@ foreach ($File in $PolFiles) {
     $Percent = if ($Total -gt 0) { [int](($FileIndex / $Total) * 100) } else { 100 }
     Write-Progress -Activity "Forensic Registry.pol Triage" -Status "$FileIndex of $Total : $($File.FullName)" -PercentComplete $Percent
 
+    #region Per-file metadata and read
     $Sha256  = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash
+    # GPO GUID and Machine/User scope are inferred from the folder path
     $GpoGuid = if ($File.FullName -match '\{[0-9A-Fa-f\-]{36}\}') { $Matches[0] } else { '' }
     $Scope   = switch -Regex ($File.FullName) {
         '\\Machine\\' { 'Machine'; break }
@@ -82,24 +104,30 @@ foreach ($File in $PolFiles) {
     } finally {
         $Stream.Dispose()
     }
+    #endregion Per-file metadata and read
 
+    #region PReg header validation
     if ($Bytes.Length -lt 8) {
         Write-Warning "Skipping $($File.FullName): Smaller than 8-byte PReg header."
         continue
     }
 
+    # Header = 'PReg' signature (0x67655250) + version 1
     $Signature = [System.BitConverter]::ToUInt32($Bytes, 0)
     $Version   = [System.BitConverter]::ToUInt32($Bytes, 4)
     if ($Signature -ne 0x67655250 -or $Version -ne 1) {
         Write-Warning "Skipping $($File.FullName): Invalid PReg header or version ($Version)."
         continue
     }
+    #endregion PReg header validation
 
     $Offset      = 8
     $RecordIndex = 0
 
+    #region Record parsing loop
     while ($Offset -lt $Bytes.Length) {
         $RecordOffset = $Offset
+        # Every record starts with '[' (UTF-16LE)
         if ([System.BitConverter]::ToChar($Bytes, $Offset) -ne '[') {
             Write-Warning "Corrupt record in $($File.FullName) at byte offset $Offset."
             break
@@ -129,7 +157,7 @@ foreach ($File in $PolFiles) {
         $DataSize = [System.BitConverter]::ToUInt32($Bytes, $Offset)
         $Offset  += 6
 
-        # Data Payload
+        # Data Payload (decoded per registry type)
         $DataValue = $null
         if ($DataSize -gt 0) {
             switch ($TypeCode) {
@@ -144,6 +172,7 @@ foreach ($File in $PolFiles) {
                     if ($DataSize -ge 4) { $DataValue = [System.BitConverter]::ToUInt32($Bytes, $Offset) }
                 }
                 5 {
+                    # Big-endian DWORD: reverse bytes before converting
                     if ($DataSize -ge 4) {
                         $Rev = $Bytes[$Offset..($Offset + 3)]
                         [Array]::Reverse($Rev)
@@ -154,12 +183,14 @@ foreach ($File in $PolFiles) {
                     if ($DataSize -ge 8) { $DataValue = [System.BitConverter]::ToUInt64($Bytes, $Offset) }
                 }
                 default {
+                    # Binary / unknown types rendered as hex
                     $DataValue = [System.BitConverter]::ToString($Bytes, $Offset, [int]$DataSize)
                 }
             }
             $Offset += [int]$DataSize
         }
 
+        # Consume the closing ']' terminator
         if ($Offset -le ($Bytes.Length - 2) -and [System.BitConverter]::ToChar($Bytes, $Offset) -eq ']') {
             $Offset += 2
         }
@@ -196,12 +227,17 @@ foreach ($File in $PolFiles) {
             SourceFile   = $File.FullName
         })
     }
+    #endregion Record parsing loop
 }
 Write-Progress -Activity "Forensic Registry.pol Triage" -Completed
+#endregion SECTION 3: READ-ONLY BINARY PARSE AND INDICATOR TAGGING
 
 # ==============================================================================
-# Export and Review
+# SECTION 4: EXPORT AND REVIEW
+# Write parsed records to CSV (creating the output folder if needed), optionally
+# open an Out-GridView window, and print a summary table to the console.
 # ==============================================================================
+#region SECTION 4: EXPORT AND REVIEW
 if ($OutputCsvPath) {
     $OutDir = Split-Path -Path $OutputCsvPath -Parent
     if ($OutDir -and -not (Test-Path -LiteralPath $OutDir)) {
@@ -210,8 +246,10 @@ if ($OutputCsvPath) {
     $Results | Export-Csv -LiteralPath $OutputCsvPath -NoTypeInformation -Encoding UTF8
 }
 
+# Out-GridView is unavailable on Server Core / non-interactive hosts
 if ($ShowGridView -and (Get-Command -Name Out-GridView -ErrorAction SilentlyContinue)) {
     $Results | Out-GridView -Title "Forensic Registry.pol Entries ($($Results.Count) records)"
 }
 
 $Results | Format-Table TriageFlag, Scope, Key, ValueName, Type, Data -AutoSize
+#endregion SECTION 4: EXPORT AND REVIEW
