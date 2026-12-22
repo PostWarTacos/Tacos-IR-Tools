@@ -331,5 +331,5 @@ if ($GetZimmerman -and $ZimmermanNetVer -ne 4) {
     Write-Host
 }
 
-Read-Host "Press Enter to exit"
+Pause
 #endregion
