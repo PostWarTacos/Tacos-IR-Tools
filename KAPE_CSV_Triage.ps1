@@ -1,11 +1,11 @@
-﻿<#
+<#
   KAPE CSV triage. Reads only CSVs (EvtxECmd + RECmd output) under $KapeRoot.
   No mounting, no hive loading, no admin required.
 #>
 
 # ================= Variables =================
 $KapeRoot  = 'C:\IR\KAPES'      # Parent folder holding all per-host KAPE output
-$OutDir    = 'C:\IR\Out'        # Combined results, summary, step log
+$OutDir    = 'C:\IR'            # Combined results, summary, step log
 $HostDepth = 1                  # Folder levels under $KapeRoot that identify the host (used when a CSV has no Computer column)
 
 # Time window (UTC)
@@ -185,7 +185,7 @@ foreach ($f in $Reg) {
 
 # ================= Summary =================
 $Sum = $Totals.Values | Sort-Object Host
-$Sum | Export-Csv "$OutDir\Summary.csv" -NoTypeInformation
+$Sum | Export-Csv "$OutDir\KAPE_Triage_Summary.csv" -NoTypeInformation
 $Sum | Format-Table -AutoSize
 "Output: $OutDir"
 Stop-Transcript | Out-Null

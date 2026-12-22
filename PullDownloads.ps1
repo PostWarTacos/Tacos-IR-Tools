@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # VARIABLE BLOCK
 # Prompt for KAPE root and combined CSV output path (press Enter for defaults).
 # ==============================================================================
@@ -157,10 +157,11 @@ function Resolve-KapeCapturedFile {
     return $null
 }
 
+# Single read pass: SHA256 and SHA1 are fed from the same buffer.
 function Get-OfflineFileHashes {
     param([string]$LiteralFilePath)
-    $Sha256Alg  = [System.Security.Cryptography.SHA256]::Create()
-    $Sha1Alg    = [System.Security.Cryptography.SHA1]::Create()
+    $Sha256Inc  = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    $Sha1Inc    = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA1)
     $FileStream = $null
     try {
         $FileStream = [System.IO.File]::Open(
@@ -169,18 +170,20 @@ function Get-OfflineFileHashes {
             [System.IO.FileAccess]::Read,
             [System.IO.FileShare]::ReadWrite
         )
-        $Sha256Hex = [System.BitConverter]::ToString($Sha256Alg.ComputeHash($FileStream)).Replace('-', '')
-        $FileStream.Position = 0
-        $Sha1Hex   = [System.BitConverter]::ToString($Sha1Alg.ComputeHash($FileStream)).Replace('-', '')
+        $Buffer = [byte[]]::new(1048576)
+        while (($BytesRead = $FileStream.Read($Buffer, 0, $Buffer.Length)) -gt 0) {
+            $Sha256Inc.AppendData($Buffer, 0, $BytesRead)
+            $Sha1Inc.AppendData($Buffer, 0, $BytesRead)
+        }
         return @{
-            SHA256 = $Sha256Hex
-            SHA1   = $Sha1Hex
+            SHA256 = [System.BitConverter]::ToString($Sha256Inc.GetHashAndReset()).Replace('-', '')
+            SHA1   = [System.BitConverter]::ToString($Sha1Inc.GetHashAndReset()).Replace('-', '')
         }
     }
     finally {
         if ($null -ne $FileStream) { $FileStream.Dispose() }
-        $Sha256Alg.Dispose()
-        $Sha1Alg.Dispose()
+        $Sha256Inc.Dispose()
+        $Sha1Inc.Dispose()
     }
 }
 
@@ -193,6 +196,8 @@ $AllDownloads = [System.Collections.Generic.List[object]]::new()
 $HostCounts   = @{}
 $EmptyCsvs    = 0
 $ReadErrors   = 0
+$HashErrors   = 0
+$HashCache    = @{}
 
 $CsvIndex = 0
 $CsvTotal = $CsvFiles.Count
@@ -253,19 +258,29 @@ try {
             $EndDt    = ConvertTo-SortableUtc -TimeText $RawEnd
             $SrvModDt = ConvertTo-SortableUtc -TimeText $RawSrvMod
 
-            # In-place read-only hash if the binary happens to exist inside KAPE
+            # In-place read-only hash if the binary happens to exist inside KAPE (cached per file)
             $CapturedPath = Resolve-KapeCapturedFile -ScanRootPath $ScanRootDir -EndpointFullPath $EndpointPath
             $FoundInKape  = ($null -ne $CapturedPath)
             $Sha256Val    = ''
             $Sha1Val      = ''
 
             if ($FoundInKape) {
-                try {
-                    $Hashes    = Get-OfflineFileHashes -LiteralFilePath $CapturedPath
-                    $Sha256Val = $Hashes.SHA256
-                    $Sha1Val   = $Hashes.SHA1
+                if ($HashCache.ContainsKey($CapturedPath)) {
+                    $Hashes = $HashCache[$CapturedPath]
                 }
-                catch { }
+                else {
+                    try {
+                        $Hashes = Get-OfflineFileHashes -LiteralFilePath $CapturedPath
+                    }
+                    catch {
+                        $HashErrors++
+                        $Hashes = @{ SHA256 = ''; SHA1 = '' }
+                        Write-Warning ("Hash failed for '{0}': {1}" -f $CapturedPath, $_.Exception.Message)
+                    }
+                    $HashCache[$CapturedPath] = $Hashes
+                }
+                $Sha256Val = $Hashes.SHA256
+                $Sha1Val   = $Hashes.SHA1
             }
 
             $AllDownloads.Add([pscustomobject]@{
@@ -293,6 +308,7 @@ try {
                 RecordId           = ([string]$Row.'ID').Trim()
                 BrowserProfilePath = $ProfPath
                 SourceCsv          = $CsvFile.FullName
+                SortKey            = if ($null -ne $StartDt) { $StartDt } else { [datetime]::MinValue }
             })
 
             $HostCounts[$HostLabel] = [int]$HostCounts[$HostLabel] + 1
@@ -305,7 +321,8 @@ finally {
 
 # ==============================================================================
 # SECTION 4: SUMMARY AND COMBINED CSV EXPORT
-# Sort chronologically across all PCs and write to the single output CSV.
+# Sort chronologically across all PCs (on the parsed start time) and write to
+# the single output CSV.
 # ==============================================================================
 $Stopwatch.Stop()
 
@@ -313,6 +330,7 @@ Write-Host ''
 Write-Host ("Completed in {0:hh\:mm\:ss\.fff}" -f $Stopwatch.Elapsed)
 Write-Host ("CSVs processed : {0:N0} | Empty CSVs: {1:N0} | Read errors: {2:N0}" -f `
     $CsvTotal, $EmptyCsvs, $ReadErrors)
+Write-Host ("Hash failures  : {0:N0}" -f $HashErrors)
 Write-Host ("Total items    : {0:N0}" -f $AllDownloads.Count)
 
 if ($AllDownloads.Count -eq 0) {
@@ -324,7 +342,7 @@ $HostCounts.GetEnumerator() | Sort-Object Name | ForEach-Object {
     Write-Host ("  {0,-45} : {1:N0}" -f $_.Key, $_.Value)
 }
 
-$SortedDownloads = $AllDownloads | Sort-Object StartTimeUtc -Descending
+$SortedDownloads = $AllDownloads | Sort-Object SortKey -Descending | Select-Object * -ExcludeProperty SortKey
 $SortedDownloads | Export-Csv -LiteralPath $OutputCsvPath -NoTypeInformation -Encoding UTF8
 
 Write-Host "`nCombined CSV written to: $OutputCsvPath"

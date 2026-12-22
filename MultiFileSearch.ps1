@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # VARIABLE BLOCK
 # Configure default paths, filename matching behavior, optional hashing, and
 # thread count, then prompt via Read-Host and append the sanitized search term
@@ -11,9 +11,10 @@ $ExactMatchOnly       = $false   # $false = substring match when no */? wildcard
 $UseRegex             = $false   # $false = wildcard/literal matching; $true = case-insensitive regex
 $MatchFullPath        = $false   # $false = match against file/folder Name only; $true = match against FullName
 $IncludeDirectories   = $false   # $false = match files only; $true = also match directory names
-$ComputeSha256        = $false   # $true = compute SHA256 hash on matched files only
+$ComputeSha256        = $false   # $true = compute SHA256 hash on matched files only (runs as a parallel stage after the search)
 $MaxConsoleHits       = 200      # Cap live console [MATCH] lines to prevent terminal scroll lag (0 = unlimited)
 $MaxThreads           = [Environment]::ProcessorCount
+$MaxDepth             = 0        # 0 = unlimited; N = descend at most N levels below the target folder
 $SkipReparsePoints    = $true    # Skip NTFS junctions/symlinks to prevent recursion loops
 
 $SearchPattern = ([string](Read-Host "Enter filename or wildcard pattern (case-insensitive)")).Trim().Trim('"')
@@ -126,13 +127,15 @@ if ($OutputCsvPath) {
 
 # ==============================================================================
 # SECTION 2: MULTI-THREADED DIRECTORY TRAVERSAL AND FILENAME SEARCH
-# Dispatch RunspacePool workers that pull directories from a shared queue, push
-# discovered subdirectories back for parallel fan-out, and report live progress.
+# Dispatch RunspacePool workers that block on a shared BlockingCollection of
+# directories (no polling), push discovered subdirectories back for parallel
+# fan-out, and report live progress. The worker that finishes the last pending
+# directory calls CompleteAdding so all idle workers exit.
 # ==============================================================================
 $WorkerScript = {
     param(
         [int]$WorkerId,
-        [System.Collections.Concurrent.ConcurrentQueue[string]]$DirQueue,
+        [System.Collections.Concurrent.BlockingCollection[string]]$DirQueue,
         [System.Threading.CountdownEvent]$PendingDirs,
         [string]$SearchPattern,
         [string]$WildcardExpr,
@@ -140,7 +143,7 @@ $WorkerScript = {
         [bool]$MatchFullPath,
         [bool]$IncludeDirectories,
         [bool]$SkipReparsePoints,
-        [bool]$ComputeSha256,
+        [int]$MaxDepth,
         [System.Collections.Concurrent.ConcurrentQueue[object]]$MatchQueue,
         [System.Collections.Concurrent.ConcurrentDictionary[int, int64]]$WorkerDirs,
         [System.Collections.Concurrent.ConcurrentDictionary[int, int64]]$WorkerFiles,
@@ -149,7 +152,6 @@ $WorkerScript = {
 
     $CompiledRegex    = $null
     $CompiledWildcard = $null
-    $Sha256Hasher     = $null
 
     if ($MatchStrategy -eq 'Regex') {
         [System.Text.RegularExpressions.RegexOptions]$RegexOpts = `
@@ -164,133 +166,96 @@ $WorkerScript = {
         $CompiledWildcard = [System.Management.Automation.WildcardPattern]::new($WildcardExpr, $WildcardOpts)
     }
 
-    [System.IO.FileShare]$ShareMode = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
     [int64]$LocalDirs   = 0
     [int64]$LocalFiles  = 0
     [int64]$LocalErrors = 0
-    [string]$CurrentDir = $null
 
-    try {
-        if ($ComputeSha256) {
-            $Sha256Hasher = [System.Security.Cryptography.SHA256]::Create()
-        }
+    # Queue items are "depth|fullpath"; '|' is not a legal Windows path character
+    foreach ($QueuedDir in $DirQueue.GetConsumingEnumerable()) {
+        $SepIdx     = $QueuedDir.IndexOf('|')
+        $Depth      = [int]$QueuedDir.Substring(0, $SepIdx)
+        $CurrentDir = $QueuedDir.Substring($SepIdx + 1)
 
-        while (-not $PendingDirs.IsSet) {
-            if (-not $DirQueue.TryDequeue([ref]$CurrentDir)) {
-                [void]$PendingDirs.Wait(10)
-                continue
-            }
+        try {
+            $DirInfo = [System.IO.DirectoryInfo]::new($CurrentDir)
 
-            try {
-                $DirInfo = [System.IO.DirectoryInfo]::new($CurrentDir)
+            foreach ($Entry in $DirInfo.EnumerateFileSystemInfos()) {
+                $Attrs = $Entry.Attributes
+                $IsDir = ($Attrs -band [System.IO.FileAttributes]::Directory) -ne 0
 
-                foreach ($Entry in $DirInfo.EnumerateFileSystemInfos()) {
-                    $Attrs = $Entry.Attributes
-                    $IsDir = ($Attrs -band [System.IO.FileAttributes]::Directory) -ne 0
+                if ($IsDir) {
+                    $IsReparse = ($Attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+                    if (-not ($SkipReparsePoints -and $IsReparse) -and ($MaxDepth -le 0 -or $Depth -lt $MaxDepth)) {
+                        $PendingDirs.AddCount(1)
+                        $DirQueue.Add(("{0}|{1}" -f ($Depth + 1), $Entry.FullName))
+                    }
 
+                    if (-not $IncludeDirectories) {
+                        continue
+                    }
+                }
+                else {
+                    $LocalFiles++
+                }
+
+                $Candidate = if ($MatchFullPath) { $Entry.FullName } else { $Entry.Name }
+                $IsMatch   = switch ($MatchStrategy) {
+                    'Substring' { $Candidate.IndexOf($SearchPattern, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }
+                    'Exact'     { $Candidate.Equals($SearchPattern, [System.StringComparison]::OrdinalIgnoreCase) }
+                    'Wildcard'  { $CompiledWildcard.IsMatch($Candidate) }
+                    'Regex'     { $CompiledRegex.IsMatch($Candidate) }
+                }
+
+                if ($IsMatch) {
                     if ($IsDir) {
-                        $IsReparse = ($Attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
-                        if (-not ($SkipReparsePoints -and $IsReparse)) {
-                            $SubDirPath = $Entry.FullName
-                            $PendingDirs.AddCount(1)
-                            $DirQueue.Enqueue($SubDirPath)
-                        }
+                        $DirEntry   = [System.IO.DirectoryInfo]$Entry
+                        $ParentName = if ($null -ne $DirEntry.Parent) { $DirEntry.Parent.FullName } else { "" }
 
-                        if (-not $IncludeDirectories) {
-                            continue
-                        }
+                        $MatchQueue.Enqueue([pscustomobject]@{
+                            Name            = $DirEntry.Name
+                            FullName        = $DirEntry.FullName
+                            DirectoryName   = $ParentName
+                            EntryType       = 'Directory'
+                            Extension       = $DirEntry.Extension
+                            SizeBytes       = $null
+                            SHA256          = $null
+                            Attributes      = $Attrs.ToString()
+                            CreationTimeUtc = $DirEntry.CreationTimeUtc
+                            LastWriteUtc    = $DirEntry.LastWriteTimeUtc
+                            LastAccessUtc   = $DirEntry.LastAccessTimeUtc
+                        })
                     }
                     else {
-                        $LocalFiles++
-                    }
+                        $FileEntry = [System.IO.FileInfo]$Entry
 
-                    $Candidate = if ($MatchFullPath) { $Entry.FullName } else { $Entry.Name }
-                    $IsMatch   = switch ($MatchStrategy) {
-                        'Substring' { $Candidate.IndexOf($SearchPattern, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }
-                        'Exact'     { $Candidate.Equals($SearchPattern, [System.StringComparison]::OrdinalIgnoreCase) }
-                        'Wildcard'  { $CompiledWildcard.IsMatch($Candidate) }
-                        'Regex'     { $CompiledRegex.IsMatch($Candidate) }
-                    }
-
-                    if ($IsMatch) {
-                        if ($IsDir) {
-                            $DirEntry   = [System.IO.DirectoryInfo]$Entry
-                            $ParentName = if ($null -ne $DirEntry.Parent) { $DirEntry.Parent.FullName } else { "" }
-
-                            $MatchQueue.Enqueue([pscustomobject]@{
-                                Name            = $DirEntry.Name
-                                FullName        = $DirEntry.FullName
-                                DirectoryName   = $ParentName
-                                EntryType       = 'Directory'
-                                Extension       = $DirEntry.Extension
-                                SizeBytes       = $null
-                                SHA256          = $null
-                                Attributes      = $Attrs.ToString()
-                                CreationTimeUtc = $DirEntry.CreationTimeUtc
-                                LastWriteUtc    = $DirEntry.LastWriteTimeUtc
-                                LastAccessUtc   = $DirEntry.LastAccessTimeUtc
-                            })
-                        }
-                        else {
-                            $FileEntry   = [System.IO.FileInfo]$Entry
-                            $Sha256Value = $null
-
-                            if ($ComputeSha256) {
-                                $Stream = $null
-                                try {
-                                    $Stream = [System.IO.FileStream]::new(
-                                        $FileEntry.FullName,
-                                        [System.IO.FileMode]::Open,
-                                        [System.IO.FileAccess]::Read,
-                                        $ShareMode,
-                                        65536,
-                                        [System.IO.FileOptions]::SequentialScan
-                                    )
-                                    $HashBytes   = $Sha256Hasher.ComputeHash($Stream)
-                                    $Sha256Value = [System.BitConverter]::ToString($HashBytes).Replace('-', '')
-                                }
-                                catch {
-                                    $Sha256Value = 'UNREADABLE'
-                                }
-                                finally {
-                                    if ($null -ne $Stream) {
-                                        $Stream.Dispose()
-                                    }
-                                }
-                            }
-
-                            $MatchQueue.Enqueue([pscustomobject]@{
-                                Name            = $FileEntry.Name
-                                FullName        = $FileEntry.FullName
-                                DirectoryName   = $FileEntry.DirectoryName
-                                EntryType       = 'File'
-                                Extension       = $FileEntry.Extension
-                                SizeBytes       = $FileEntry.Length
-                                SHA256          = $Sha256Value
-                                Attributes      = $Attrs.ToString()
-                                CreationTimeUtc = $FileEntry.CreationTimeUtc
-                                LastWriteUtc    = $FileEntry.LastWriteTimeUtc
-                                LastAccessUtc   = $FileEntry.LastAccessTimeUtc
-                            })
-                        }
+                        $MatchQueue.Enqueue([pscustomobject]@{
+                            Name            = $FileEntry.Name
+                            FullName        = $FileEntry.FullName
+                            DirectoryName   = $FileEntry.DirectoryName
+                            EntryType       = 'File'
+                            Extension       = $FileEntry.Extension
+                            SizeBytes       = $FileEntry.Length
+                            SHA256          = $null
+                            Attributes      = $Attrs.ToString()
+                            CreationTimeUtc = $FileEntry.CreationTimeUtc
+                            LastWriteUtc    = $FileEntry.LastWriteTimeUtc
+                            LastAccessUtc   = $FileEntry.LastAccessTimeUtc
+                        })
                     }
                 }
             }
-            catch {
-                $LocalErrors++
-                $WorkerErrors[$WorkerId] = $LocalErrors
-            }
-            finally {
-                $LocalDirs++
-                $WorkerDirs[$WorkerId]  = $LocalDirs
-                $WorkerFiles[$WorkerId] = $LocalFiles
-                [void]$PendingDirs.Signal()
-            }
         }
-    }
-    finally {
-        if ($null -ne $Sha256Hasher) {
-            $Sha256Hasher.Dispose()
+        catch {
+            $LocalErrors++
+            $WorkerErrors[$WorkerId] = $LocalErrors
+        }
+        finally {
+            $LocalDirs++
+            $WorkerDirs[$WorkerId]  = $LocalDirs
+            $WorkerFiles[$WorkerId] = $LocalFiles
+            if ($PendingDirs.Signal()) {
+                $DirQueue.CompleteAdding()
+            }
         }
     }
 }
@@ -298,7 +263,7 @@ $WorkerScript = {
 $Stopwatch          = [System.Diagnostics.Stopwatch]::StartNew()
 $ResolvedRoot       = (Resolve-Path -LiteralPath $SearchRoot).ProviderPath
 $WorkerCount        = [Math]::Max(1, $MaxThreads)
-$DirQueue           = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+$DirQueue           = [System.Collections.Concurrent.BlockingCollection[string]]::new()
 $PendingDirs        = [System.Threading.CountdownEvent]::new(1)
 $MatchQueue         = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
 $WorkerDirs         = [System.Collections.Concurrent.ConcurrentDictionary[int, int64]]::new()
@@ -309,7 +274,7 @@ $Workers            = [System.Collections.Generic.List[object]]::new()
 $ConsoleHitsPrinted = 0
 $CapNoticeShown     = $false
 
-$DirQueue.Enqueue($ResolvedRoot)
+$DirQueue.Add("0|$ResolvedRoot")
 Write-Host ("Starting {0}-thread filename search [{1}: '{2}'] under '{3}'..." -f `
     $WorkerCount, $MatchStrategy, $SearchPattern, $ResolvedRoot)
 
@@ -334,7 +299,7 @@ try {
             AddArgument($MatchFullPath).
             AddArgument($IncludeDirectories).
             AddArgument($SkipReparsePoints).
-            AddArgument($ComputeSha256).
+            AddArgument($MaxDepth).
             AddArgument($MatchQueue).
             AddArgument($WorkerDirs).
             AddArgument($WorkerFiles).
@@ -424,10 +389,147 @@ finally {
     if ($null -ne $PendingDirs) {
         $PendingDirs.Dispose()
     }
+    if ($null -ne $DirQueue) {
+        $DirQueue.Dispose()
+    }
 }
 
 # ==============================================================================
-# SECTION 3: SUMMARY AND RESULTS EXPORT
+# SECTION 3: OPTIONAL PARALLEL SHA256 OF MATCHED FILES
+# Runs after the traversal finishes so hashing never blocks directory workers.
+# Failures are recorded as 'UNREADABLE' and counted in the final summary.
+# ==============================================================================
+$HashFailures = 0
+
+if ($ComputeSha256 -and $AllMatches.Count -gt 0) {
+    $HashTargets = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    foreach ($Rec in $AllMatches) {
+        if ($Rec.EntryType -eq 'File') {
+            $HashTargets.Enqueue($Rec)
+        }
+    }
+    $HashTotal = $HashTargets.Count
+
+    if ($HashTotal -gt 0) {
+        $HashScript = {
+            param(
+                [int]$WorkerId,
+                [System.Collections.Concurrent.ConcurrentQueue[object]]$Targets,
+                [System.Collections.Concurrent.ConcurrentDictionary[int, int]]$HashDone,
+                [System.Collections.Concurrent.ConcurrentDictionary[int, int]]$HashErrs
+            )
+
+            $Sha       = [System.Security.Cryptography.SHA256]::Create()
+            $LocalDone = 0
+            $LocalErrs = 0
+            [System.IO.FileShare]$ShareMode = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+            $Rec = $null
+
+            try {
+                while ($Targets.TryDequeue([ref]$Rec)) {
+                    $Stream = $null
+                    try {
+                        $Stream = [System.IO.FileStream]::new(
+                            $Rec.FullName,
+                            [System.IO.FileMode]::Open,
+                            [System.IO.FileAccess]::Read,
+                            $ShareMode,
+                            65536,
+                            [System.IO.FileOptions]::SequentialScan
+                        )
+                        $Rec.SHA256 = [System.BitConverter]::ToString($Sha.ComputeHash($Stream)).Replace('-', '')
+                    }
+                    catch {
+                        $Rec.SHA256 = 'UNREADABLE'
+                        $LocalErrs++
+                        $HashErrs[$WorkerId] = $LocalErrs
+                    }
+                    finally {
+                        if ($null -ne $Stream) {
+                            $Stream.Dispose()
+                        }
+                        $LocalDone++
+                        $HashDone[$WorkerId] = $LocalDone
+                    }
+                }
+            }
+            finally {
+                $Sha.Dispose()
+            }
+        }
+
+        $HashWorkerCount = [Math]::Max(1, [Math]::Min($MaxThreads, $HashTotal))
+        $HashDone        = [System.Collections.Concurrent.ConcurrentDictionary[int, int]]::new()
+        $HashErrs        = [System.Collections.Concurrent.ConcurrentDictionary[int, int]]::new()
+        $HashWorkers     = [System.Collections.Generic.List[object]]::new()
+        $HashPool        = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, $HashWorkerCount)
+        $HashPool.Open()
+
+        try {
+            for ($i = 0; $i -lt $HashWorkerCount; $i++) {
+                $HashDone[$i] = 0
+                $HashErrs[$i] = 0
+
+                $HashPS = [powershell]::Create()
+                $HashPS.RunspacePool = $HashPool
+                [void]$HashPS.AddScript($HashScript).
+                    AddArgument($i).
+                    AddArgument($HashTargets).
+                    AddArgument($HashDone).
+                    AddArgument($HashErrs)
+
+                $HashWorkers.Add([pscustomobject]@{
+                    PowerShell  = $HashPS
+                    AsyncResult = $HashPS.BeginInvoke()
+                })
+            }
+
+            while ($true) {
+                $DoneCount = 0
+                foreach ($Count in $HashDone.Values) { $DoneCount += $Count }
+                $HashPercent = [Math]::Min(100, [int](($DoneCount / $HashTotal) * 100))
+
+                Write-Progress -Id 1 -Activity ("Hashing Matched Files ({0} Threads)" -f $HashWorkerCount) `
+                    -Status ("{0:N0} / {1:N0}" -f $DoneCount, $HashTotal) `
+                    -PercentComplete $HashPercent
+
+                $HashActive = 0
+                foreach ($HW in $HashWorkers) {
+                    if (-not $HW.AsyncResult.IsCompleted) {
+                        $HashActive++
+                    }
+                }
+
+                if ($HashActive -eq 0) {
+                    break
+                }
+
+                Start-Sleep -Milliseconds 200
+            }
+
+            foreach ($HW in $HashWorkers) {
+                [void]$HW.PowerShell.EndInvoke($HW.AsyncResult)
+            }
+        }
+        finally {
+            Write-Progress -Id 1 -Activity "Hashing Matched Files" -Completed
+            foreach ($HW in $HashWorkers) {
+                if ($null -ne $HW.PowerShell) {
+                    $HW.PowerShell.Dispose()
+                }
+            }
+            if ($null -ne $HashPool) {
+                $HashPool.Close()
+                $HashPool.Dispose()
+            }
+        }
+
+        foreach ($Err in $HashErrs.Values) { $HashFailures += $Err }
+    }
+}
+
+# ==============================================================================
+# SECTION 4: SUMMARY AND RESULTS EXPORT
 # Aggregate worker totals, export matched metadata to CSV when configured, or
 # emit match objects to the pipeline if CSV export was disabled.
 # ==============================================================================
@@ -442,8 +544,8 @@ foreach ($Count in $WorkerFiles.Values) { $FinalFiles += $Count }
 [int64]$FinalErrors = 0
 foreach ($Err in $WorkerErrors.Values) { $FinalErrors += $Err }
 
-Write-Host ("Search finished in {0:hh\:mm\:ss}. Directories scanned: {1:N0} | Files checked: {2:N0} | Matches: {3:N0} | Directory errors: {4:N0}" -f `
-    $Stopwatch.Elapsed, $FinalDirs, $FinalFiles, $AllMatches.Count, $FinalErrors)
+Write-Host ("Search finished in {0:hh\:mm\:ss}. Directories scanned: {1:N0} | Files checked: {2:N0} | Matches: {3:N0} | Directory errors: {4:N0} | Hash failures: {5:N0}" -f `
+    $Stopwatch.Elapsed, $FinalDirs, $FinalFiles, $AllMatches.Count, $FinalErrors, $HashFailures)
 
 if ($OutputCsvPath -and $AllMatches.Count -gt 0) {
     $AllMatches | Export-Csv -LiteralPath $OutputCsvPath -NoTypeInformation -Encoding UTF8
