@@ -17,7 +17,7 @@ Setup-IRToolkit.ps1
     Downloads retry up to 3 times. Each tool set is checked after install.
 
 .NOTES
-    Input : IR directory path (default ~\IR, resolved to the user profile)
+    Input : IR directory path (default ~\_IR-Tools, resolved to the user profile)
     Output: <IR>\Tacos-IR-Tools, <IR>\SysInternals, <IR>\Zimmerman
     Admin : not required
     Safety: writes only under the chosen IR directory and the temp folder;
@@ -69,7 +69,7 @@ Write-Host "========================================" -ForegroundColor Cyan
 Write-Host
 
 Write-Host "[*] Gathering configuration..." -ForegroundColor Cyan
-$DefaultIRDir = Join-Path $env:USERPROFILE 'IR'
+$DefaultIRDir = Join-Path $env:USERPROFILE '_IR-Tools'
 
 $IRDir           = Read-Default 'Where do you want your IR directory to live?'  $DefaultIRDir
 $GetZimmerman    = Read-Default 'Do you want to download Zimmerman tools? (y/n)'      $true
