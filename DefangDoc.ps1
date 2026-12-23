@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
-  Defang external IPv4 addresses, URLs, domains (including *. wildcards), and email addresses in a single text/docx file.
+  Defang external IPv4 addresses, URLs, domains (including *. wildcards), and email addresses.
+  DOCX input produces a defanged DOCX copy with formatting preserved. Other text input produces a .txt.
   Prompts for anything not supplied as a parameter.
-.PARAMETER Path            Single input file (.txt, .md, .csv, .log, .docx). No default.
+.PARAMETER Path            Single input file (.docx, .txt, .md, .csv, .log). No default.
 .PARAMETER OutDir          Output folder (default: $env:USERPROFILE\_IR\out).
 .PARAMETER DefangScheme    http -> hxxp, https -> hxxps, ftp -> fxp.
 .PARAMETER DefangAt        Email '@' -> '[@]'.
@@ -29,7 +30,7 @@ function Read-YesNo([string]$Prompt) {
 
 if (-not $PSBoundParameters.ContainsKey('Path')) {
     while ($true) {
-        $Path = (Read-Host 'INPUT full path to file (.txt, .md, .csv, .log, .docx)').Trim().Trim('"', "'")
+        $Path = (Read-Host 'INPUT file (.docx, .txt, .md, .csv, .log)').Trim().Trim('"', "'")
         if ($Path -and (Test-Path -LiteralPath $Path -PathType Leaf)) { break }
         Write-Warning 'Not an existing single file (folders and wildcards are rejected). Try again.'
     }
@@ -58,23 +59,6 @@ if (-not $PSBoundParameters.ContainsKey('IncludePrivate')) {
     $IncludePrivate = [switch](Read-YesNo 'Also defang private/loopback/link-local IPs?')
 }
 
-# ---------- Read input ----------
-function Get-DocxText([string]$File) {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [System.IO.Compression.ZipFile]::OpenRead($File)
-    try {
-        $entry = $zip.GetEntry('word/document.xml')
-        $sr = New-Object System.IO.StreamReader($entry.Open())
-        $xml = $sr.ReadToEnd(); $sr.Close()
-    } finally { $zip.Dispose() }
-    $xml = $xml -replace '</w:p>', "`n" -replace '</w:tc>', "`t" -replace '<w:tab/>', "`t" -replace '<w:br/>', "`n"
-    $txt = [regex]::Replace($xml, '<[^>]+>', '')
-    [System.Net.WebUtility]::HtmlDecode($txt)
-}
-
-$ext  = [IO.Path]::GetExtension($Path).ToLower()
-$text = if ($ext -eq '.docx') { Get-DocxText $Path } else { Get-Content -LiteralPath $Path -Raw }
-
 # ---------- Patterns ----------
 $Tlds = @(
  'com','net','org','co','io','info','biz','edu','gov','mil','int','us','uk','ca','au','de','fr','nl','ru','cn','jp',
@@ -85,19 +69,12 @@ $Tlds = @(
 ) -join '|'
 
 $ipOctet = '(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)'
-
 $urlRe   = '\b(?:https?|ftp)://[^\s<>"'')\]\}]+'
-
 $emailRe = '(?<![\w.%+\-])[a-z0-9][a-z0-9._%+\-]*@(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?![\w\-]|\.[a-z0-9])'
-
 $ipRe    = '(?<![\w.\-])' + $ipOctet + '(?:\.' + $ipOctet + '){3}(?![\w\-]|\.\w)(?::\d{1,5})?'
-
-# Optional leading "*." wildcard, then labels, then TLD
 $domRe   = '(?<![\w@.\\/\-])(?:\*\.)?(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+(?:' + $Tlds + ')(?![\w\-]|\.[a-z0-9])(?::\d{1,5})?(?:/[^\s<>"'')\]\}]*)?'
 
-$pattern = '(?i)(?<url>' + $urlRe + ')|(?<email>' + $emailRe + ')|(?<ip>' + $ipRe + ')|(?<dom>' + $domRe + ')'
-
-# Text immediately before an IP that indicates a version string
+$pattern  = '(?i)(?<url>' + $urlRe + ')|(?<email>' + $emailRe + ')|(?<ip>' + $ipRe + ')|(?<dom>' + $domRe + ')'
 $verCtxRe = '(?i)(?:\b(?:v|ver|version|versions|build|rev|release|rc|patch|sp|kb)[:=#.]{0,2}\s*[:=#]?\s*|[<>=~^]=?\s*)$'
 
 # ---------- Helpers ----------
@@ -120,6 +97,7 @@ function Test-VersionContext([string]$Text, [int]$Index) {
     return ($pre -match $verCtxRe)
 }
 
+$script:cur = ''
 $script:found = @{}
 foreach ($c in 'url', 'email', 'dom', 'ip') {
     $script:found[$c] = New-Object System.Collections.Generic.List[string]
@@ -134,9 +112,8 @@ function Add-Found([string]$Category, [string]$Original, [string]$New) {
     $script:all.Add(('{0,-9}{1}  ->  {2}' -f $tag, $Original, $New))
 }
 
-# ---------- Replacement logic ----------
-$evaluator = [System.Text.RegularExpressions.MatchEvaluator]{
-    param($m)
+# Returns the defanged replacement for one regex match. Context text is $script:cur.
+function Get-Replacement($m) {
     $v = $m.Value
 
     if ($m.Groups['email'].Success) {
@@ -155,9 +132,9 @@ $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{
             $script:skipped.Add("RESERVED`t$v")
             return $v
         }
-        if (Test-VersionContext $text $m.Index) {
+        if (Test-VersionContext $script:cur $m.Index) {
             $s   = [Math]::Max(0, $m.Index - 25)
-            $ctx = ($text.Substring($s, $m.Index - $s) -replace '\s+', ' ')
+            $ctx = ($script:cur.Substring($s, $m.Index - $s) -replace '\s+', ' ')
             $script:skipped.Add("VERSION-CONTEXT`t$v`t...$ctx$v")
             return $v
         }
@@ -185,12 +162,137 @@ $evaluator = [System.Text.RegularExpressions.MatchEvaluator]{
     return $new
 }
 
-$result = [regex]::Replace($text, $pattern, $evaluator)
+# ---------- DOCX helpers ----------
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-# ---------- Write output ----------
-$base    = [IO.Path]::GetFileNameWithoutExtension($Path)
-$OutPath = Join-Path $OutDir ($base + '_defanged.txt')
-Set-Content -LiteralPath $OutPath -Value $result -Encoding UTF8
+function Read-Part($zip, [string]$name) {
+    $e  = $zip.GetEntry($name)
+    $sr = New-Object System.IO.StreamReader($e.Open(), [System.Text.Encoding]::UTF8)
+    try { $sr.ReadToEnd() } finally { $sr.Close() }
+}
+
+function Write-Part($zip, [string]$name, $doc) {
+    $zip.GetEntry($name).Delete()
+    $e  = $zip.CreateEntry($name)
+    $st = $e.Open()
+    $w  = New-Object System.Xml.XmlTextWriter($st, (New-Object System.Text.UTF8Encoding($false)))
+    try { $doc.Save($w) } finally { $w.Close() }
+}
+
+# $nodes: the w:t (or w:instrText) elements of ONE paragraph, in order.
+# Matches are found on the joined text; each replacement goes into the run where the match starts.
+function Update-Group($nodes) {
+    $texts = @($nodes | ForEach-Object { $_.InnerText })
+    $full  = -join $texts
+    if ([string]::IsNullOrEmpty($full)) { return }
+
+    $script:cur = $full
+    $ms = [regex]::Matches($full, $pattern)
+    if ($ms.Count -eq 0) { return }
+
+    $out = New-Object 'string[]' $full.Length
+    for ($i = 0; $i -lt $full.Length; $i++) { $out[$i] = [string]$full[$i] }
+
+    foreach ($m in $ms) {
+        $rep = Get-Replacement $m
+        if ($rep -ceq $m.Value) { continue }
+        $out[$m.Index] = $rep
+        for ($k = 1; $k -lt $m.Length; $k++) { $out[$m.Index + $k] = '' }
+    }
+
+    $pos = 0
+    for ($j = 0; $j -lt $nodes.Count; $j++) {
+        $len = $texts[$j].Length
+        if ($len -eq 0) { continue }
+        $new = -join $out[$pos..($pos + $len - 1)]
+        $pos += $len
+        if ($new -cne $texts[$j]) {
+            $nodes[$j].InnerText = $new
+            $nodes[$j].SetAttribute('xml:space', 'preserve')
+        }
+    }
+}
+
+# ---------- Process ----------
+$ext  = [IO.Path]::GetExtension($Path).ToLower()
+$base = [IO.Path]::GetFileNameWithoutExtension($Path)
+
+if ($ext -eq '.docx') {
+    $OutPath = Join-Path $OutDir ($base + '_defanged.docx')
+    if ([string]::Equals($OutPath, $Path, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Output path equals input path. Choose a different output folder.'
+    }
+    Copy-Item -LiteralPath $Path -Destination $OutPath -Force
+
+    $wNs = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    $rNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+
+    $zip = [System.IO.Compression.ZipFile]::Open($OutPath, [System.IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $partNames = @($zip.Entries | Where-Object { $_.FullName -match '^word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$' } | ForEach-Object { $_.FullName })
+        $relNames  = @($zip.Entries | Where-Object { $_.FullName -match '^word/_rels/.+\.rels$' } | ForEach-Object { $_.FullName })
+
+        # Remove external hyperlink relationships so nothing stays clickable
+        foreach ($rn in $relNames) {
+            $rd = New-Object System.Xml.XmlDocument
+            $rd.PreserveWhitespace = $true
+            $rd.LoadXml((Read-Part $zip $rn))
+            $links = @($rd.SelectNodes("//*[local-name()='Relationship' and substring(@Type, string-length(@Type) - 9) = '/hyperlink']"))
+            if ($links.Count) {
+                foreach ($l in $links) { [void]$l.ParentNode.RemoveChild($l) }
+                Write-Part $zip $rn $rd
+            }
+        }
+
+        foreach ($pn in $partNames) {
+            $doc = New-Object System.Xml.XmlDocument
+            $doc.PreserveWhitespace = $true
+            $doc.LoadXml((Read-Part $zip $pn))
+            $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+            $ns.AddNamespace('w', $wNs)
+            $ns.AddNamespace('r', $rNs)
+
+            # Unwrap hyperlinks that reference a (now removed) relationship; keep their text
+            foreach ($h in @($doc.SelectNodes('//w:hyperlink[@r:id]', $ns))) {
+                $parent = $h.ParentNode
+                while ($h.FirstChild) { [void]$parent.InsertBefore($h.FirstChild, $h) }
+                [void]$parent.RemoveChild($h)
+            }
+
+            # Group w:t elements by their nearest paragraph, in document order
+            $group = New-Object System.Collections.Generic.List[object]
+            $curP  = $null
+            foreach ($t in @($doc.SelectNodes('//w:t', $ns))) {
+                $p = $t.SelectSingleNode('ancestor::w:p[1]', $ns)
+                if ($null -ne $curP -and -not [object]::ReferenceEquals($p, $curP)) {
+                    Update-Group $group
+                    $group.Clear()
+                }
+                $curP = $p
+                $group.Add($t)
+            }
+            if ($group.Count) { Update-Group $group }
+
+            # Field codes (e.g. HYPERLINK "http://...") are handled one node at a time
+            foreach ($it in @($doc.SelectNodes('//w:instrText', $ns))) {
+                Update-Group @($it)
+            }
+
+            Write-Part $zip $pn $doc
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+else {
+    $text = Get-Content -LiteralPath $Path -Raw
+    $script:cur = $text
+    $ev = [System.Text.RegularExpressions.MatchEvaluator]{ param($m) Get-Replacement $m }
+    $result  = [regex]::Replace($text, $pattern, $ev)
+    $OutPath = Join-Path $OutDir ($base + '_defanged.txt')
+    Set-Content -LiteralPath $OutPath -Value $result -Encoding UTF8
+}
 
 # ---------- Match listing (console, for testing) ----------
 if (-not $Quiet) {
