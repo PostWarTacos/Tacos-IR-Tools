@@ -6,7 +6,8 @@ Setup-IRToolkit.ps1
 ==============================================================================
 .SYNOPSIS
     Build the IR working directory and tools directory, then populate the tools
-    directory with Tacos-IR-Tools, Sysinternals, and Zimmerman tools.
+    directory with Tacos-IR-Tools, Sysinternals, Zimmerman tools, and portable
+    Notepad++, Trilium Notes, and forhunt-viewer.
 
 .DESCRIPTION
     Prompts for the IR working directory, the IR tools directory, and which
@@ -16,24 +17,25 @@ Setup-IRToolkit.ps1
           - Tacos-IR-Tools            Raw files downloaded from the public repo
           - Sysinternals              SysinternalsSuite.zip from Microsoft
           - Zimmerman                 Tools pulled by Get-ZimmermanTools.ps1
+          - NotepadPP                 Notepad++ portable (x64 or arm64 zip)
+          - Trilium                   Trilium Notes portable (windows-x64 zip)
+          - ForhuntViewer             forhunt-viewer portable (windows-x86_64 zip)
     A tool subfolder is only created when that tool set is selected.
     Downloads retry up to 3 times. Each tool set is checked after install.
 
 .NOTES
-<<<<<<< HEAD
-    Input : IR directory path (default ~\_IR-Tools, resolved to the user profile)
-    Output: <IR>\Tacos-IR-Tools, <IR>\SysInternals, <IR>\Zimmerman
-=======
     Input : IR directory (default $env:USERPROFILE\_IR)
-            IR tools directory (default $env:USERPROFILE\_IR-TOOLS)
-    Output: <IR-TOOLS>\Tacos-IR-Tools, <IR-TOOLS>\Sysinternals, <IR-TOOLS>\Zimmerman
->>>>>>> 5f061c8c9fcd515780a2128e4c65c452be9a6925
+            IR tools directory (default $env:USERPROFILE\_IR-Tools)
+    Output: <IR-TOOLS>\Tacos-IR-Tools, <IR-TOOLS>\Sysinternals, <IR-TOOLS>\Zimmerman,
+            <IR-TOOLS>\NotepadPP, <IR-TOOLS>\Trilium, <IR-TOOLS>\ForhuntViewer
     Admin : not required
     Safety: writes only under the chosen directories; PATH, shortcuts, and git
             settings are not touched; git is not used or required
     Option: Zimmerman .NET builds are set by $ZimmermanNetVer (4, 10, or 0)
     Source: Tacos-IR-Tools file list comes from the public GitHub tree API
-            (unauthenticated, 60 requests per hour per IP)
+            (unauthenticated, 60 requests per hour per IP). Notepad++, Trilium,
+            and forhunt-viewer each use one more API call to resolve the latest
+            release.
 #>
 
 #region SECTION 0: Prompt helper
@@ -90,6 +92,17 @@ $GetZimmerman    = Read-Default 'Do you want to download Zimmerman tools? (y/n)'
 $GetSysinternals = Read-Default 'Do you want to download SysInternals suite? (y/n)'   $true
 $GetIRTools      = Read-Default 'Do you want to download Tacos-IR-Tools? (y/n)'       $true
 
+Write-Host
+Write-Host "The following apps are all portable, open source, free, and my preferred tools for IR." -ForegroundColor Magenta
+Write-Host "  - Notepad++ is for viewing various coding languages." -ForegroundColor Magenta
+Write-Host "  - Trilium is a hierarchy based note-taking software (similar to CherryTree)." -ForegroundColor Magenta
+Write-Host "  - Forhunt-Viewer is a forensic tool for viewing many types of files, including evtx, `$MFT, `$J, prefetch, Zimmerman output, registry hives, and .ost/.pst files." -ForegroundColor Magenta
+Write-Host
+
+$GetNotepadPP     = Read-Default 'Do you want to download portable Notepad++? (y/n)'        $true
+$GetTrilium       = Read-Default 'Do you want to download portable Trilium Notes? (y/n)'     $true
+$GetForhuntViewer = Read-Default 'Do you want to download portable forhunt-viewer? (y/n)'    $true
+
 # Expand a leading ~ because .NET path calls do not
 foreach ($PathVar in 'IRDir', 'IRToolsRoot') {
     $PathVal = Get-Variable -Name $PathVar -ValueOnly
@@ -109,12 +122,16 @@ Write-Host "[+] IR tools directory: $IRToolsRoot" -ForegroundColor Green
 $IRToolsDir      = Join-Path $IRToolsRoot 'Tacos-IR-Tools'
 $SysinternalsDir = Join-Path $IRToolsRoot 'Sysinternals'
 $ZimmermanDir    = Join-Path $IRToolsRoot 'Zimmerman'
+$NotepadPPDir    = Join-Path $IRToolsRoot 'NotepadPP'
+$TriliumDir      = Join-Path $IRToolsRoot 'Trilium'
+$ForhuntViewerDir = Join-Path $IRToolsRoot 'ForhuntViewer'
 #endregion
 
 #region SECTION 2: HELPER FUNCTIONS
 # ==============================================================================
 # SECTION 2: HELPER FUNCTIONS
-# Download a file with retries and a basic size check.
+# Download a file with retries and a basic size check. Resolve and verify
+# GitHub release assets.
 # ==============================================================================
 function Get-FileWithRetry {
     param([string]$Uri, [string]$OutFile, [string]$Label, [switch]$Quiet)
@@ -138,6 +155,27 @@ function Get-FileWithRetry {
         }
     }
 }
+
+function Get-GitHubReleaseAsset {
+    param([string]$Owner, [string]$Repo, [string]$NamePattern)
+    # Latest release metadata; pick the first asset whose name matches the regex
+    $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Owner/$Repo/releases/latest" -Headers @{ Accept = 'application/vnd.github+json' }
+    $Asset = $Release.assets | Where-Object { $_.name -match $NamePattern } | Select-Object -First 1
+    if (-not $Asset) { throw "no asset matching '$NamePattern' in latest $Owner/$Repo release ($($Release.tag_name))" }
+    $Asset
+}
+
+function Test-AssetDigest {
+    param($Asset, [string]$Path)
+    # GitHub publishes 'sha256:<hex>' per asset; fail on mismatch
+    if ($Asset.digest -notmatch '^sha256:(?<h>[0-9a-fA-F]{64})$') {
+        Write-Host "  [!] No SHA256 digest published for $($Asset.name); hash not verified" -ForegroundColor Yellow
+        return
+    }
+    $Actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash
+    if ($Actual -ne $Matches.h) { throw "SHA256 mismatch for $($Asset.name): expected $($Matches.h), got $Actual" }
+    Write-Host "  SHA256 verified: $($Asset.name)" -ForegroundColor Gray
+}
 #endregion
 
 #region SECTION 3: DIRECTORY STRUCTURE
@@ -151,10 +189,13 @@ Write-Host "[*] Creating directory structure..." -ForegroundColor Cyan
 
 $DirsToCreate = [System.Collections.Generic.List[string]]::new()
 $DirsToCreate.Add($IRDir)
-if ($GetZimmerman -or $GetSysinternals -or $GetIRTools) { $DirsToCreate.Add($IRToolsRoot) }
-if ($GetIRTools)      { $DirsToCreate.Add($IRToolsDir) }
-if ($GetSysinternals) { $DirsToCreate.Add($SysinternalsDir) }
-if ($GetZimmerman)    { $DirsToCreate.Add($ZimmermanDir) }
+if ($GetZimmerman -or $GetSysinternals -or $GetIRTools -or $GetNotepadPP -or $GetTrilium -or $GetForhuntViewer) { $DirsToCreate.Add($IRToolsRoot) }
+if ($GetIRTools)       { $DirsToCreate.Add($IRToolsDir) }
+if ($GetSysinternals)  { $DirsToCreate.Add($SysinternalsDir) }
+if ($GetZimmerman)     { $DirsToCreate.Add($ZimmermanDir) }
+if ($GetNotepadPP)     { $DirsToCreate.Add($NotepadPPDir) }
+if ($GetTrilium)       { $DirsToCreate.Add($TriliumDir) }
+if ($GetForhuntViewer) { $DirsToCreate.Add($ForhuntViewerDir) }
 
 foreach ($Dir in $DirsToCreate) {
     try {
@@ -294,9 +335,126 @@ else {
 }
 #endregion
 
-#region SECTION 7: SUMMARY
+#region SECTION 7: NOTEPAD++ PORTABLE
 # ==============================================================================
-# SECTION 7: SUMMARY
+# SECTION 7: NOTEPAD++ PORTABLE
+# Resolve the latest release, download the portable zip for this CPU, verify the
+# SHA256 digest, and extract into the NotepadPP folder.
+# ==============================================================================
+Write-Host
+Write-Host "[*] Notepad++ (portable)..." -ForegroundColor Cyan
+if (-not $GetNotepadPP) {
+    Write-Host "[!] Skipped Notepad++" -ForegroundColor Yellow
+}
+else {
+    $TempNppZip = Join-Path $env:TEMP 'npp.portable.zip'
+    try {
+        $NppArch  = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+        $NppAsset = Get-GitHubReleaseAsset -Owner 'notepad-plus-plus' -Repo 'notepad-plus-plus' -NamePattern "^npp\.[\d.]+\.portable\.$NppArch\.zip$"
+        Get-FileWithRetry -Uri $NppAsset.browser_download_url -OutFile $TempNppZip -Label $NppAsset.name
+        Test-AssetDigest -Asset $NppAsset -Path $TempNppZip
+        Write-Host "  Extracting to $NotepadPPDir..." -ForegroundColor Gray
+        Expand-Archive -Path $TempNppZip -DestinationPath $NotepadPPDir -Force
+
+        if (-not (Get-ChildItem $NotepadPPDir -Filter notepad++.exe -Recurse | Select-Object -First 1)) {
+            throw "extraction finished but notepad++.exe was not found in $NotepadPPDir"
+        }
+        Write-Host "[+] Installed Notepad++ ($($NppAsset.name)) to $NotepadPPDir" -ForegroundColor Green
+    }
+    catch {
+        Write-Host "[!] Could not install Notepad++: $_" -ForegroundColor Yellow
+    }
+    finally {
+        Remove-Item $TempNppZip -ErrorAction SilentlyContinue
+    }
+}
+#endregion
+
+#region SECTION 8: TRILIUM NOTES PORTABLE
+# ==============================================================================
+# SECTION 8: TRILIUM NOTES PORTABLE
+# Resolve the latest TriliumNext release, download the windows-x64 zip, verify the
+# SHA256 digest, extract, and write a launcher that keeps data next to the app.
+# ==============================================================================
+Write-Host
+Write-Host "[*] Trilium Notes (portable)..." -ForegroundColor Cyan
+if (-not $GetTrilium) {
+    Write-Host "[!] Skipped Trilium Notes" -ForegroundColor Yellow
+}
+else {
+    $TempTriliumZip = Join-Path $env:TEMP 'trilium.windows-x64.zip'
+    try {
+        $TriliumAsset = Get-GitHubReleaseAsset -Owner 'TriliumNext' -Repo 'Trilium' -NamePattern '^TriliumNotes-v[\d.]+(-[\w.]+)?-windows-x64\.zip$'
+        Get-FileWithRetry -Uri $TriliumAsset.browser_download_url -OutFile $TempTriliumZip -Label "$($TriliumAsset.name) (~220 MB)"
+        Test-AssetDigest -Asset $TriliumAsset -Path $TempTriliumZip
+        Write-Host "  Extracting to $TriliumDir..." -ForegroundColor Gray
+        Expand-Archive -Path $TempTriliumZip -DestinationPath $TriliumDir -Force
+
+        $TriliumExe = Get-ChildItem $TriliumDir -Filter trilium.exe -Recurse | Select-Object -First 1
+        if (-not $TriliumExe) { throw "extraction finished but trilium.exe was not found in $TriliumDir" }
+
+        # Launcher: keep the Trilium database in <Trilium>\trilium-data instead of %APPDATA%
+        $RelExe   = $TriliumExe.FullName.Substring($TriliumDir.TrimEnd('\').Length + 1)
+        $Launcher = Join-Path $TriliumDir 'Start-Trilium-Portable.cmd'
+        @(
+            '@echo off'
+            'set "TRILIUM_DATA_DIR=%~dp0trilium-data"'
+            "start `"`" `"%~dp0$RelExe`""
+        ) | Set-Content -Path $Launcher -Encoding ASCII
+
+        Write-Host "[+] Installed Trilium ($($TriliumAsset.name)) to $TriliumDir" -ForegroundColor Green
+        Write-Host "    Launch with: $Launcher" -ForegroundColor Gray
+    }
+    catch {
+        Write-Host "[!] Could not install Trilium Notes: $_" -ForegroundColor Yellow
+    }
+    finally {
+        Remove-Item $TempTriliumZip -ErrorAction SilentlyContinue
+    }
+}
+#endregion
+
+#region SECTION 9: FORHUNT-VIEWER PORTABLE
+# ==============================================================================
+# SECTION 9: FORHUNT-VIEWER PORTABLE
+# Resolve the latest 0xRD/forhunt-viewer release, download the windows-x86_64
+# zip, verify the SHA256 digest, and extract into the ForhuntViewer folder.
+# Builds are unsigned; SmartScreen may prompt on first launch.
+# ==============================================================================
+Write-Host
+Write-Host "[*] forhunt-viewer (portable)..." -ForegroundColor Cyan
+if (-not $GetForhuntViewer) {
+    Write-Host "[!] Skipped forhunt-viewer" -ForegroundColor Yellow
+}
+elseif ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+    Write-Host "[!] Skipped forhunt-viewer: upstream publishes windows-x86_64 only" -ForegroundColor Yellow
+}
+else {
+    $TempFhvZip = Join-Path $env:TEMP 'forhunt-viewer.windows-x86_64.zip'
+    try {
+        $FhvAsset = Get-GitHubReleaseAsset -Owner '0xRD' -Repo 'forhunt-viewer' -NamePattern '^forhunt-viewer-[\d.]+-windows-x86_64\.zip$'
+        Get-FileWithRetry -Uri $FhvAsset.browser_download_url -OutFile $TempFhvZip -Label $FhvAsset.name
+        Test-AssetDigest -Asset $FhvAsset -Path $TempFhvZip
+        Write-Host "  Extracting to $ForhuntViewerDir..." -ForegroundColor Gray
+        Expand-Archive -Path $TempFhvZip -DestinationPath $ForhuntViewerDir -Force
+
+        $FhvExe = Get-ChildItem $ForhuntViewerDir -Filter 'forhunt-viewer*.exe' -Recurse | Select-Object -First 1
+        if (-not $FhvExe) { throw "extraction finished but forhunt-viewer*.exe was not found in $ForhuntViewerDir" }
+        Write-Host "[+] Installed forhunt-viewer ($($FhvAsset.name)) to $ForhuntViewerDir" -ForegroundColor Green
+        Write-Host "    Executable: $($FhvExe.FullName)" -ForegroundColor Gray
+    }
+    catch {
+        Write-Host "[!] Could not install forhunt-viewer: $_" -ForegroundColor Yellow
+    }
+    finally {
+        Remove-Item $TempFhvZip -ErrorAction SilentlyContinue
+    }
+}
+#endregion
+
+#region SECTION 10: SUMMARY
+# ==============================================================================
+# SECTION 10: SUMMARY
 # Print the folder locations that were set up and the .NET runtime note.
 # ==============================================================================
 Write-Host
@@ -307,7 +465,7 @@ Write-Host
 
 Write-Host "IR Directory:     " -ForegroundColor White -NoNewline
 Write-Host $IRDir -ForegroundColor Yellow
-if ($GetZimmerman -or $GetSysinternals -or $GetIRTools) {
+if ($GetZimmerman -or $GetSysinternals -or $GetIRTools -or $GetNotepadPP -or $GetTrilium -or $GetForhuntViewer) {
     Write-Host "IR Tools:         " -ForegroundColor White -NoNewline
     Write-Host $IRToolsRoot -ForegroundColor Yellow
 }
@@ -322,6 +480,18 @@ if ($GetSysinternals) {
 if ($GetZimmerman) {
     Write-Host "Zimmerman:        " -ForegroundColor White -NoNewline
     Write-Host $ZimmermanDir -ForegroundColor Yellow
+}
+if ($GetNotepadPP) {
+    Write-Host "Notepad++:        " -ForegroundColor White -NoNewline
+    Write-Host $NotepadPPDir -ForegroundColor Yellow
+}
+if ($GetTrilium) {
+    Write-Host "Trilium:          " -ForegroundColor White -NoNewline
+    Write-Host $TriliumDir -ForegroundColor Yellow
+}
+if ($GetForhuntViewer) {
+    Write-Host "forhunt-viewer:   " -ForegroundColor White -NoNewline
+    Write-Host $ForhuntViewerDir -ForegroundColor Yellow
 }
 Write-Host
 
