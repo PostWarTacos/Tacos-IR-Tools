@@ -4,7 +4,7 @@ PowerShell scripts for offline incident response triage of KAPE collections and 
 
 ## Quick start
 
-Run Setup-IRToolkit.ps1 from any PowerShell prompt. It builds the IR directory and downloads Tacos-IR-Tools, Sysinternals, Zimmerman tools, and portable Notepad++, Trilium Notes, and forhunt-viewer. No git or administrator rights required. The command runs in a child process so the script's `exit` calls and preference changes do not affect your session.
+Run Setup-IRToolkit.ps1 from any PowerShell prompt. It builds the IR directory and downloads Tacos-IR-Tools, Sysinternals, Zimmerman tools, and portable Notepad++, Trilium Notes, forhunt-viewer, Hindsight, and Wireshark. No git or administrator rights required. The command runs in a child process so the script's `exit` calls and preference changes do not affect your session.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/PostWarTacos/Tacos-IR-Tools/main/Setup-IRToolkit.ps1 | iex"
@@ -82,7 +82,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 
 | Software | Use | Inlcuded in Setup Script |
 |---|---|---|
+<<<<<<< HEAD
 | Wireshark | GUI packet capture and protocol analysis. | Yes |
+=======
+| Wireshark | GUI packet capture and protocol analysis. Setup installs the PortableApps package; live capture needs Npcap on the host. | Yes |
+>>>>>>> 800b17b0362ad18c706223d387a5b0a4bb5b3a0c
 | tcpdump | CLI packet capture. | No |
 | Zeek | Passive network monitor that turns traffic into structured logs. | No |
 
@@ -138,13 +142,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 - Input from KAPE module output where noted (EvtxECmd, RECmd, MFTECmd, PECmd, LECmd, AmcacheParser, NirSoft BrowserDownloadsView).
 - PersistenceSummary.ps1 needs RECmd, AmcacheParser, and AppCompatCacheParser from the Zimmerman tools. Setup-IRToolkit.ps1 downloads them.
 - Zimmerman .NET 10 builds need the .NET 10 Desktop Runtime.
+- Wireshark live capture needs Npcap installed on the host. Setup-IRToolkit.ps1 does not install it.
 - `Out-GridView` is optional (ReadRegistryPol.ps1) and unavailable on Server Core.
 
 ## Script details
 
 ### Setup-IRToolkit.ps1
 
-Creates the IR working folder and tools folder, then downloads the selected tool sets: Tacos-IR-Tools, Sysinternals Suite, Zimmerman tools, and portable Notepad++, Trilium Notes, and forhunt-viewer. Downloads retry up to 3 times. GitHub release assets are checked against their published SHA256 digest. Git is not required.
+Creates the IR working folder and tools folder, then downloads the selected tool sets: Tacos-IR-Tools, Sysinternals Suite, Zimmerman tools, and portable Notepad++, Trilium Notes, forhunt-viewer, Hindsight, and Wireshark. Downloads retry up to 3 times. GitHub release assets are checked against their published SHA256 digest. The Wireshark PortableApps installer has no published digest and shows a short wizard. Git is not required.
 
 ### IOCPipeline.ps1
 

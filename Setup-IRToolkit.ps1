@@ -7,7 +7,7 @@ Setup-IRToolkit.ps1
 .SYNOPSIS
     Build the IR working directory and tools directory, then populate the tools
     directory with Tacos-IR-Tools, Sysinternals, Zimmerman tools, and portable
-    Notepad++, Trilium Notes, and forhunt-viewer.
+    Notepad++, Trilium Notes, forhunt-viewer, Hindsight, and Wireshark.
 
 .DESCRIPTION
     Prompts for the IR working directory, the IR tools directory, and which
@@ -20,6 +20,8 @@ Setup-IRToolkit.ps1
           - NotepadPP                 Notepad++ portable (x64 or arm64 zip)
           - Trilium                   Trilium Notes portable (windows-x64 zip)
           - ForhuntViewer             forhunt-viewer portable (windows-x86_64 zip)
+          - Hindsight                 hindsight.exe and hindsight_gui.exe (Windows)
+          - Wireshark                 Wireshark PortableApps package (x64)
     A tool subfolder is only created when that tool set is selected.
     Downloads retry up to 3 times. Each tool set is checked after install.
 
@@ -27,15 +29,21 @@ Setup-IRToolkit.ps1
     Input : IR directory (default $env:USERPROFILE\_IR)
             IR tools directory (default $env:USERPROFILE\_IR-Tools)
     Output: <IR-TOOLS>\Tacos-IR-Tools, <IR-TOOLS>\Sysinternals, <IR-TOOLS>\Zimmerman,
-            <IR-TOOLS>\NotepadPP, <IR-TOOLS>\Trilium, <IR-TOOLS>\ForhuntViewer
+            <IR-TOOLS>\NotepadPP, <IR-TOOLS>\Trilium, <IR-TOOLS>\ForhuntViewer,
+            <IR-TOOLS>\Hindsight, <IR-TOOLS>\Wireshark
     Admin : not required
     Safety: writes only under the chosen directories; PATH, shortcuts, and git
             settings are not touched; git is not used or required
     Option: Zimmerman .NET builds are set by $ZimmermanNetVer (4, 10, or 0)
     Source: Tacos-IR-Tools file list comes from the public GitHub tree API
             (unauthenticated, 60 requests per hour per IP). Notepad++, Trilium,
-            and forhunt-viewer each use one more API call to resolve the latest
-            release.
+            forhunt-viewer, and Hindsight each use one more API call to resolve
+            the latest release.
+    Wireshark: the PortableApps package comes from wireshark.org (no published
+            digest, so it is not hash-verified). Its installer shows a short
+            wizard; click through it. Live capture needs Npcap on the host, which
+            this script does not install. Hindsight EXEs are PyInstaller builds
+            that Windows Defender may flag.
 #>
 
 #region SECTION 0: Prompt helper
@@ -72,6 +80,7 @@ $IRToolsTreeUrl     = "https://api.github.com/repos/$IRToolsOwner/$IRToolsRepo/g
 $IRToolsRawBase     = "https://raw.githubusercontent.com/$IRToolsOwner/$IRToolsRepo/$IRToolsBranch"
 $SysinternalsUrl    = 'https://download.sysinternals.com/files/SysinternalsSuite.zip'
 $ZimmermanScriptUrl = 'https://raw.githubusercontent.com/EricZimmerman/Get-ZimmermanTools/master/Get-ZimmermanTools.ps1'
+$WiresharkUrl       = 'https://www.wireshark.org/download/win64/WiresharkPortable64_latest.paf.exe'
 # 4 = .NET Framework builds, 10 = .NET 10 builds, 0 = both
 $ZimmermanNetVer    = 10
 
@@ -97,11 +106,15 @@ Write-Host "The following apps are all portable, open source, free, and my prefe
 Write-Host "  - Notepad++ is for viewing various coding languages." -ForegroundColor Magenta
 Write-Host "  - Trilium is a hierarchy based note-taking software (similar to CherryTree)." -ForegroundColor Magenta
 Write-Host "  - Forhunt-Viewer is a forensic tool for viewing many types of files, including evtx, `$MFT, `$J, prefetch, Zimmerman output, registry hives, and .ost/.pst files." -ForegroundColor Magenta
+Write-Host "  - Hindsight parses Chromium and Firefox browser artifacts into a timeline." -ForegroundColor Magenta
+Write-Host "  - Wireshark is a packet capture and protocol analyzer (PortableApps package; Npcap is needed for live capture)." -ForegroundColor Magenta
 Write-Host
 
 $GetNotepadPP     = Read-Default 'Do you want to download portable Notepad++? (y/n)'        $true
 $GetTrilium       = Read-Default 'Do you want to download portable Trilium Notes? (y/n)'     $true
 $GetForhuntViewer = Read-Default 'Do you want to download portable forhunt-viewer? (y/n)'    $true
+$GetHindsight     = Read-Default 'Do you want to download Hindsight? (y/n)'                  $true
+$GetWireshark     = Read-Default 'Do you want to download portable Wireshark? (y/n)'         $true
 
 # Expand a leading ~ because .NET path calls do not
 foreach ($PathVar in 'IRDir', 'IRToolsRoot') {
@@ -125,6 +138,8 @@ $ZimmermanDir    = Join-Path $IRToolsRoot 'Zimmerman'
 $NotepadPPDir    = Join-Path $IRToolsRoot 'NotepadPP'
 $TriliumDir      = Join-Path $IRToolsRoot 'Trilium'
 $ForhuntViewerDir = Join-Path $IRToolsRoot 'ForhuntViewer'
+$HindsightDir    = Join-Path $IRToolsRoot 'Hindsight'
+$WiresharkDir    = Join-Path $IRToolsRoot 'Wireshark'
 #endregion
 
 #region SECTION 2: HELPER FUNCTIONS
@@ -189,13 +204,15 @@ Write-Host "[*] Creating directory structure..." -ForegroundColor Cyan
 
 $DirsToCreate = [System.Collections.Generic.List[string]]::new()
 $DirsToCreate.Add($IRDir)
-if ($GetZimmerman -or $GetSysinternals -or $GetIRTools -or $GetNotepadPP -or $GetTrilium -or $GetForhuntViewer) { $DirsToCreate.Add($IRToolsRoot) }
+if ($GetZimmerman -or $GetSysinternals -or $GetIRTools -or $GetNotepadPP -or $GetTrilium -or $GetForhuntViewer -or $GetHindsight -or $GetWireshark) { $DirsToCreate.Add($IRToolsRoot) }
 if ($GetIRTools)       { $DirsToCreate.Add($IRToolsDir) }
 if ($GetSysinternals)  { $DirsToCreate.Add($SysinternalsDir) }
 if ($GetZimmerman)     { $DirsToCreate.Add($ZimmermanDir) }
 if ($GetNotepadPP)     { $DirsToCreate.Add($NotepadPPDir) }
 if ($GetTrilium)       { $DirsToCreate.Add($TriliumDir) }
 if ($GetForhuntViewer) { $DirsToCreate.Add($ForhuntViewerDir) }
+if ($GetHindsight)     { $DirsToCreate.Add($HindsightDir) }
+if ($GetWireshark)     { $DirsToCreate.Add($WiresharkDir) }
 
 foreach ($Dir in $DirsToCreate) {
     try {
@@ -452,9 +469,85 @@ else {
 }
 #endregion
 
-#region SECTION 10: SUMMARY
+#region SECTION 10: HINDSIGHT
 # ==============================================================================
-# SECTION 10: SUMMARY
+# SECTION 10: HINDSIGHT
+# Resolve the latest RyanDFIR/hindsight release, download hindsight.exe (command
+# line) and hindsight_gui.exe (web UI), and verify each SHA256 digest. The EXEs
+# are PyInstaller builds; Windows Defender may flag them.
+# ==============================================================================
+Write-Host
+Write-Host "[*] Hindsight..." -ForegroundColor Cyan
+if (-not $GetHindsight) {
+    Write-Host "[!] Skipped Hindsight" -ForegroundColor Yellow
+}
+elseif ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+    Write-Host "[!] Skipped Hindsight: upstream publishes x64 Windows EXEs only" -ForegroundColor Yellow
+}
+else {
+    try {
+        foreach ($HsName in 'hindsight.exe', 'hindsight_gui.exe') {
+            $HsAsset = Get-GitHubReleaseAsset -Owner 'RyanDFIR' -Repo 'hindsight' -NamePattern "^$([regex]::Escape($HsName))$"
+            $HsPath  = Join-Path $HindsightDir $HsName
+            Get-FileWithRetry -Uri $HsAsset.browser_download_url -OutFile $HsPath -Label $HsAsset.name
+            Test-AssetDigest -Asset $HsAsset -Path $HsPath
+        }
+
+        foreach ($HsName in 'hindsight.exe', 'hindsight_gui.exe') {
+            if (-not (Test-Path (Join-Path $HindsightDir $HsName))) { throw "$HsName was not found in $HindsightDir" }
+        }
+        Write-Host "[+] Installed Hindsight to $HindsightDir" -ForegroundColor Green
+        Write-Host "    Web UI: hindsight_gui.exe, then browse to http://localhost:8080" -ForegroundColor Gray
+    }
+    catch {
+        Write-Host "[!] Could not install Hindsight: $_" -ForegroundColor Yellow
+    }
+}
+#endregion
+
+#region SECTION 11: WIRESHARK PORTABLE
+# ==============================================================================
+# SECTION 11: WIRESHARK PORTABLE
+# Download the Wireshark PortableApps package (x64) from wireshark.org and run
+# it with /DESTINATION so it unpacks under the Wireshark folder. The installer
+# is not silent: a short wizard appears. The download has no published digest,
+# so it is not hash-verified. Live capture needs Npcap on the host.
+# ==============================================================================
+Write-Host
+Write-Host "[*] Wireshark (portable)..." -ForegroundColor Cyan
+if (-not $GetWireshark) {
+    Write-Host "[!] Skipped Wireshark" -ForegroundColor Yellow
+}
+elseif ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+    Write-Host "[!] Skipped Wireshark: the PortableApps package is x64 only" -ForegroundColor Yellow
+}
+else {
+    $TempWsExe = Join-Path $env:TEMP 'WiresharkPortable64_latest.paf.exe'
+    try {
+        Get-FileWithRetry -Uri $WiresharkUrl -OutFile $TempWsExe -Label 'WiresharkPortable64 (~80 MB)'
+        Write-Host "  Running the PortableApps installer. Click through the wizard." -ForegroundColor Gray
+        # /DESTINATION needs a trailing backslash; the installer adds its own app folder
+        $WsArgs = '/DESTINATION="{0}\"' -f $WiresharkDir.TrimEnd('\')
+        Start-Process -FilePath $TempWsExe -ArgumentList $WsArgs -Wait
+
+        $WsExe = Get-ChildItem $WiresharkDir -Filter 'Wireshark*.exe' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -in 'WiresharkPortable64.exe', 'Wireshark.exe' } | Select-Object -First 1
+        if (-not $WsExe) { throw "the installer finished but Wireshark was not found in $WiresharkDir (wizard cancelled?)" }
+        Write-Host "[+] Installed Wireshark to $WiresharkDir" -ForegroundColor Green
+        Write-Host "    Executable: $($WsExe.FullName)" -ForegroundColor Gray
+    }
+    catch {
+        Write-Host "[!] Could not install Wireshark: $_" -ForegroundColor Yellow
+    }
+    finally {
+        Remove-Item $TempWsExe -ErrorAction SilentlyContinue
+    }
+}
+#endregion
+
+#region SECTION 12: SUMMARY
+# ==============================================================================
+# SECTION 12: SUMMARY
 # Print the folder locations that were set up and the .NET runtime note.
 # ==============================================================================
 Write-Host
@@ -465,7 +558,7 @@ Write-Host
 
 Write-Host "IR Directory:     " -ForegroundColor White -NoNewline
 Write-Host $IRDir -ForegroundColor Yellow
-if ($GetZimmerman -or $GetSysinternals -or $GetIRTools -or $GetNotepadPP -or $GetTrilium -or $GetForhuntViewer) {
+if ($GetZimmerman -or $GetSysinternals -or $GetIRTools -or $GetNotepadPP -or $GetTrilium -or $GetForhuntViewer -or $GetHindsight -or $GetWireshark) {
     Write-Host "IR Tools:         " -ForegroundColor White -NoNewline
     Write-Host $IRToolsRoot -ForegroundColor Yellow
 }
@@ -493,11 +586,25 @@ if ($GetForhuntViewer) {
     Write-Host "forhunt-viewer:   " -ForegroundColor White -NoNewline
     Write-Host $ForhuntViewerDir -ForegroundColor Yellow
 }
+if ($GetHindsight) {
+    Write-Host "Hindsight:        " -ForegroundColor White -NoNewline
+    Write-Host $HindsightDir -ForegroundColor Yellow
+}
+if ($GetWireshark) {
+    Write-Host "Wireshark:        " -ForegroundColor White -NoNewline
+    Write-Host $WiresharkDir -ForegroundColor Yellow
+}
 Write-Host
 
 # The .NET 10 builds will not run without the matching Desktop Runtime
 if ($GetZimmerman -and $ZimmermanNetVer -ne 4) {
     Write-Host "  Note: Zimmerman .NET $ZimmermanNetVer builds need the .NET $ZimmermanNetVer Desktop Runtime installed" -ForegroundColor Yellow
+    Write-Host
+}
+
+# Wireshark captures nothing without a capture driver on the host
+if ($GetWireshark) {
+    Write-Host "  Note: Wireshark live capture needs Npcap installed on the host" -ForegroundColor Yellow
     Write-Host
 }
 
