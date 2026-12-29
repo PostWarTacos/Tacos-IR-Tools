@@ -41,9 +41,54 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 
 ## Useful IR software
 
-| Software | Description |
-|---|---|
-| TBD | TBD |
+### Collection and triage
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| KAPE | Windows triage collector. Gathers forensic artifacts (event logs, registry hives, prefetch, browser history) and runs parsing modules against them. | No |
+| Velociraptor | Open-source endpoint agent platform. Runs VQL queries and hunts to collect evidence across many hosts. | No |
+| Sysinternals Suite | Live-system inspection: Autoruns, Process Explorer, Procmon, TCPView, Sigcheck, and others. | Yes |
+
+### Artifact parsing
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| Eric Zimmerman tools | Parsers for MFT, event logs, registry, prefetch, LNK, Amcache, and Shimcache. Output feeds the CSV scripts in this repo. | Yes |
+
+### Timeline and CSV analysis
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| Timeline Explorer | Filter, group, and sort large parsed CSV output (part of the Zimmerman suite). | Yes |
+| forhunt-viewer | Fast viewer for multi-GB timeline CSVs, EVTX, and $MFT, with Excel-style filters and built-in Sigma detection. | Yes |
+
+### Network analysis
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| Wireshark | GUI packet capture and protocol analysis. | No |
+| tcpdump | CLI packet capture. | No |
+| Zeek | Passive network monitor that turns traffic into structured logs. | No |
+
+### Log aggregation
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| ELK Stack | Elasticsearch, Logstash, and Kibana for ingesting, searching, and visualizing logs at scale. | No |
+
+### Notes and documentation
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| Trilium Notes | Hierarchical note-taking with a portable launcher. | Yes |
+| CherryTree | Hierarchical note-taking. | No |
+| Obsidian | Markdown note-taking with linked notes. | No |
+
+### Code Editors
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| Notepad++ | Text and script viewer and editor. | Yes |
 
 ## Script list
 
