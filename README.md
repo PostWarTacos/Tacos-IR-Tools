@@ -43,6 +43,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 | [ANY.RUN Threat Intelligence Lookup](https://intelligence.any.run/analysis/lookup) | Search sandbox-derived indicators (IPs, domains, hashes, and more) for threat context. |
 | [Hybrid Analysis](https://hybrid-analysis.com) | Free online malware sandbox and report search. |
 | [VirusTotal](https://www.virustotal.com/gui/home/upload) | Scan files, URLs, and hashes against many antivirus engines and reputation sources. |
+| [abuse.ch](https://abuse.ch/) | Free community threat intelligence platforms (MalwareBazaar, URLhaus, ThreatFox, YARAify) with a single hunting search across them. |
+| [MalwareBazaar](https://bazaar.abuse.ch/) | Malware sample sharing and hash lookup from abuse.ch. |
+| [CISA Known Exploited Vulnerabilities Catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | List of vulnerabilities known to be exploited in the wild, useful for patch prioritization. |
+
+### Reference and knowledge bases
+
+| Site | Description |
+|---|---|
+| [MITRE ATT&CK](https://attack.mitre.org/) | Knowledge base of adversary tactics and techniques based on real-world observations. |
+| [Windows Security Log Encyclopedia](https://www.ultimatewindowssecurity.com/securitylog/encyclopedia/default.aspx) | Look up Windows security event IDs, including Sysmon events. |
 
 ### Decoding and data conversion
 
