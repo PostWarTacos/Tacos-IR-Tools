@@ -54,6 +54,22 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 | Software | Use | Inlcude in Setup Script |
 |---|---|---|
 | Eric Zimmerman tools | Parsers for MFT, event logs, registry, prefetch, LNK, Amcache, and Shimcache. Output feeds the CSV scripts in this repo. | Yes |
+| Hindsight | Parses Chromium-based browser artifacts (history, downloads, cookies, cache) into a timeline. | No |
+| Autopsy | Free disk forensics suite with a plugin framework for file system analysis and artifact parsing. | No |
+
+### Memory forensics
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| Magnet DumpIt | Captures a live memory image from Windows and Linux hosts. | No |
+| Volatility 3 | Python framework for analyzing memory images (processes, network connections, injected code, and more). | No |
+
+### Imaging and mounting
+
+| Software | Use | Inlcude in Setup Script |
+|---|---|---|
+| FTK Imager | Forensic imaging, plus quick viewing of file systems and forensic images. | No |
+| Arsenal Image Mounter | Mounts raw, forensic, and virtual machine disk images as complete disks in Windows. Useful for pointing PersistenceSummary.ps1 at a mounted image root. | No |
 
 ### Timeline and CSV analysis
 
