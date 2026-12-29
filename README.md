@@ -82,9 +82,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 
 | Software | Use | Inlcuded in Setup Script |
 |---|---|---|
-<<<<<<< HEAD
-| Wireshark | GUI packet capture and protocol analysis. | Yes |
-=======
 | Wireshark | GUI packet capture and protocol analysis. Setup installs the PortableApps package; live capture needs Npcap on the host. | Yes |
 | tcpdump | CLI packet capture. | No |
 | Zeek | Passive network monitor that turns traffic into structured logs. | No |
