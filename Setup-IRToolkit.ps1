@@ -107,7 +107,7 @@ Write-Host "  - Notepad++ is for viewing various coding languages." -ForegroundC
 Write-Host "  - Trilium is a hierarchy based note-taking software (similar to CherryTree)." -ForegroundColor Magenta
 Write-Host "  - Forhunt-Viewer is a forensic tool for viewing many types of files, including evtx, `$MFT, `$J, prefetch, Zimmerman output, registry hives, and .ost/.pst files." -ForegroundColor Magenta
 Write-Host "  - Hindsight parses Chromium and Firefox browser artifacts into a timeline." -ForegroundColor Magenta
-Write-Host "  - Wireshark is a packet capture and protocol analyzer (PortableApps package; Npcap is needed for live capture)." -ForegroundColor Magenta
+Write-Host "  - Wireshark is a packet capture and protocol analyzer (PortableApps package; Npcap is needed for live capture and would need to be installed separately)." -ForegroundColor Magenta
 Write-Host
 
 $GetNotepadPP     = Read-Default 'Do you want to download portable Notepad++? (y/n)'        $true
