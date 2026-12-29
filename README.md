@@ -2,6 +2,7 @@
 
 PowerShell scripts for offline incident response triage of KAPE collections and evidence shares. All scripts are interactive, read-only against evidence, and do not require administrator rights. Each script has a comment block at the top with full details.
 
+
 ## Quick start
 
 Run Setup-IRToolkit.ps1 from any PowerShell prompt. It builds the IR directory and downloads Tacos-IR-Tools, Sysinternals, Zimmerman tools, and portable Notepad++, Trilium Notes, forhunt-viewer, Hindsight, and Wireshark. No git or administrator rights required. The command runs in a child process so the script's `exit` calls and preference changes do not affect your session.
@@ -9,6 +10,7 @@ Run Setup-IRToolkit.ps1 from any PowerShell prompt. It builds the IR directory a
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/PostWarTacos/Tacos-IR-Tools/main/Setup-IRToolkit.ps1 | iex"
 ```
+
 
 ## Table of contents
 
@@ -32,6 +34,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
   - [DefangDoc.ps1](#defangdocps1)
 - [Usage](#usage)
 - [License](#license)
+
 
 ## Useful IR websites
 
@@ -66,6 +69,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 |---|---|
 | [Port Check Tool](https://www.portchecktool.com) | Check whether a TCP port is open on a host. |
 | [SpeedGuide Ports Database](https://www.speedguide.net/ports.php) | Look up which services and malware use a given port number. |
+
 
 ## Useful IR software
 
@@ -151,6 +155,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 | ReadRegistryPol.ps1 | Parse GPO Registry.pol (PReg) files and flag high-signal entries | RegistryPol_Forensics.csv |
 | DefangDoc.ps1 | Defang IPs, URLs, domains, and emails in a document | <name>_defanged.docx or .txt |
 
+
 ## Conventions
 
 - Each script prompts with `Read-Host` and shows a default in brackets. Press Enter to accept it.
@@ -160,6 +165,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 - Evidence files are opened with `FileAccess.Read` and shared access. Unreadable files are counted, not fatal.
 - Timestamps are normalized to UTC.
 
+
 ## Requirements
 
 - Windows with PowerShell 5.1 or later.
@@ -168,6 +174,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 - Zimmerman .NET 10 builds need the .NET 10 Desktop Runtime.
 - Wireshark live capture needs Npcap installed on the host. Setup-IRToolkit.ps1 does not install it.
 - `Out-GridView` is optional (ReadRegistryPol.ps1) and unavailable on Server Core.
+
 
 ## Script details
 
@@ -219,6 +226,7 @@ Parses GPO Registry.pol (PReg) files, single or recursive, and tags high-signal 
 
 Defangs external IPv4 addresses, URLs, domains (including `*.` wildcards), and emails in a .docx, .txt, .md, .csv, or .log file. DOCX input yields a DOCX copy with formatting preserved and hyperlinks removed. Optional switches: `-DefangScheme`, `-DefangAt`, `-IncludePrivate`, `-Quiet`.
 
+
 ## Usage
 
 ```powershell
@@ -231,6 +239,7 @@ If execution policy blocks the script:
 ```powershell
 powershell.exe -ExecutionPolicy Bypass -File .\KAPE_CSV_Triage.ps1
 ```
+
 
 ## License
 
