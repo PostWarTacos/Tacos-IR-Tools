@@ -43,7 +43,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 
 ### Collection and triage
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
 | KAPE | Windows triage collector. Gathers forensic artifacts (event logs, registry hives, prefetch, browser history) and runs parsing modules against them. | No |
 | Velociraptor | Open-source endpoint agent platform. Runs VQL queries and hunts to collect evidence across many hosts. | No |
@@ -51,50 +51,50 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 
 ### Artifact parsing
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
 | Eric Zimmerman tools | Parsers for MFT, event logs, registry, prefetch, LNK, Amcache, and Shimcache. Output feeds the CSV scripts in this repo. | Yes |
-| Hindsight | Parses Chromium-based browser artifacts (history, downloads, cookies, cache) into a timeline. | No |
+| Hindsight | Parses Chromium-based browser artifacts (history, downloads, cookies, cache) into a timeline. | Yes |
 | Autopsy | Free disk forensics suite with a plugin framework for file system analysis and artifact parsing. | No |
 
 ### Memory forensics
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
 | Magnet DumpIt | Captures a live memory image from Windows and Linux hosts. | No |
 | Volatility 3 | Python framework for analyzing memory images (processes, network connections, injected code, and more). | No |
 
 ### Imaging and mounting
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
 | FTK Imager | Forensic imaging, plus quick viewing of file systems and forensic images. | No |
 | Arsenal Image Mounter | Mounts raw, forensic, and virtual machine disk images as complete disks in Windows. Useful for pointing PersistenceSummary.ps1 at a mounted image root. | No |
 
 ### Timeline and CSV analysis
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
 | Timeline Explorer | Filter, group, and sort large parsed CSV output (part of the Zimmerman suite). | Yes |
 | forhunt-viewer | Fast viewer for multi-GB timeline CSVs, EVTX, and $MFT, with Excel-style filters and built-in Sigma detection. | Yes |
 
 ### Network analysis
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
-| Wireshark | GUI packet capture and protocol analysis. | No |
+| Wireshark | GUI packet capture and protocol analysis. | Yes |
 | tcpdump | CLI packet capture. | No |
 | Zeek | Passive network monitor that turns traffic into structured logs. | No |
 
 ### Log aggregation
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
 | ELK Stack | Elasticsearch, Logstash, and Kibana for ingesting, searching, and visualizing logs at scale. | No |
 
 ### Notes and documentation
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
 | Trilium Notes | Hierarchical note-taking with a portable launcher. | Yes |
 | CherryTree | Hierarchical note-taking. | No |
@@ -102,7 +102,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 
 ### Code Editors
 
-| Software | Use | Inlcude in Setup Script |
+| Software | Use | Inlcuded in Setup Script |
 |---|---|---|
 | Notepad++ | Text and script viewer and editor. | Yes |
 
