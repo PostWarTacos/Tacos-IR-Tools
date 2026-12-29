@@ -73,70 +73,72 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 
 ## Useful IR software
 
+Portable means the tool runs from a folder without an installer. "Third-party" means only an unofficial portable package exists. "Partial" means it ships as a zip but still needs something installed on the host.
+
 ### Collection and triage
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| KAPE | Windows triage collector. Gathers forensic artifacts (event logs, registry hives, prefetch, browser history) and runs parsing modules against them. | No |
-| Velociraptor | Open-source endpoint agent platform. Runs VQL queries and hunts to collect evidence across many hosts. | No |
-| Sysinternals Suite | Live-system inspection: Autoruns, Process Explorer, Procmon, TCPView, Sigcheck, and others. | Yes |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| KAPE | Windows triage collector. Gathers forensic artifacts (event logs, registry hives, prefetch, browser history) and runs parsing modules against them. | Yes | No |
+| Velociraptor | Open-source endpoint agent platform. Runs VQL queries and hunts to collect evidence across many hosts. | Yes (single binary) | No |
+| Sysinternals Suite | Live-system inspection: Autoruns, Process Explorer, Procmon, TCPView, Sigcheck, and others. | Yes | Yes |
 
 ### Artifact parsing
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| Eric Zimmerman tools | Parsers for MFT, event logs, registry, prefetch, LNK, Amcache, and Shimcache. Output feeds the CSV scripts in this repo. | Yes |
-| Hindsight | Parses Chromium-based browser artifacts (history, downloads, cookies, cache) into a timeline. | Yes |
-| Autopsy | Free disk forensics suite with a plugin framework for file system analysis and artifact parsing. | No |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| Eric Zimmerman tools | Parsers for MFT, event logs, registry, prefetch, LNK, Amcache, and Shimcache. Output feeds the CSV scripts in this repo. | Yes | Yes |
+| Hindsight | Parses Chromium-based browser artifacts (history, downloads, cookies, cache) into a timeline. | Yes (standalone EXEs) | Yes |
+| Autopsy | Free disk forensics suite with a plugin framework for file system analysis and artifact parsing. | No (Windows MSI installer) | No |
 
 ### Memory forensics
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| Magnet DumpIt | Captures a live memory image from Windows and Linux hosts. | No |
-| Volatility 3 | Python framework for analyzing memory images (processes, network connections, injected code, and more). | No |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| Magnet DumpIt | Captures a live memory image from Windows and Linux hosts. | Yes | No |
+| Volatility 3 | Python framework for analyzing memory images (processes, network connections, injected code, and more). | No (needs a Python environment) | No |
 
 ### Imaging and mounting
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| FTK Imager | Forensic imaging, plus quick viewing of file systems and forensic images. | No |
-| Arsenal Image Mounter | Mounts raw, forensic, and virtual machine disk images as complete disks in Windows. Useful for pointing PersistenceSummary.ps1 at a mounted image root. | No |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| FTK Imager | Forensic imaging, plus quick viewing of file systems and forensic images. | Yes (FTK Imager Lite) | No |
+| Arsenal Image Mounter | Mounts raw, forensic, and virtual machine disk images as complete disks in Windows. Useful for pointing PersistenceSummary.ps1 at a mounted image root. | Partial (zip, but needs a driver) | No |
 
 ### Timeline and CSV analysis
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| Timeline Explorer | Filter, group, and sort large parsed CSV output (part of the Zimmerman suite). | Yes |
-| forhunt-viewer | Fast viewer for multi-GB timeline CSVs, EVTX, and $MFT, with Excel-style filters and built-in Sigma detection. | Yes |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| Timeline Explorer | Filter, group, and sort large parsed CSV output (part of the Zimmerman suite). | Yes | Yes |
+| forhunt-viewer | Fast viewer for multi-GB timeline CSVs, EVTX, and $MFT, with Excel-style filters and built-in Sigma detection. | Yes | Yes |
 
 ### Network analysis
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| Wireshark | GUI packet capture and protocol analysis. Setup installs the PortableApps package; live capture needs Npcap on the host. | Yes |
-| tcpdump | CLI packet capture. | No |
-| Zeek | Passive network monitor that turns traffic into structured logs. | No |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| Wireshark | GUI packet capture and protocol analysis. Setup installs the PortableApps package; live capture needs Npcap on the host. | Partial (PortableApps package, needs Npcap to capture) | Yes |
+| tcpdump | CLI packet capture. | No (Linux and macOS tool) | No |
+| Zeek | Passive network monitor that turns traffic into structured logs. | No (service install) | No |
 
 ### Log aggregation
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| ELK Stack | Elasticsearch, Logstash, and Kibana for ingesting, searching, and visualizing logs at scale. | No |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| ELK Stack | Elasticsearch, Logstash, and Kibana for ingesting, searching, and visualizing logs at scale. | No (server stack) | No |
 
 ### Notes and documentation
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| Trilium Notes | Hierarchical note-taking with a portable launcher. | Yes |
-| CherryTree | Hierarchical note-taking. | No |
-| Obsidian | Markdown note-taking with linked notes. | No |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| Trilium Notes | Hierarchical note-taking with a portable launcher. | Yes | Yes |
+| CherryTree | Hierarchical note-taking. | Third-party (PortableApps package) | No |
+| Obsidian | Markdown note-taking with linked notes. | Third-party (unofficial) | No |
 
 ### Code Editors
 
-| Software | Use | Inlcuded in Setup Script |
-|---|---|---|
-| Notepad++ | Text and script viewer and editor. | Yes |
+| Software | Use | Portable | Inlcuded in Setup Script |
+|---|---|---|---|
+| Notepad++ | Text and script viewer and editor. | Yes | Yes |
 
 ## Script list
 
