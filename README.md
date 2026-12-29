@@ -35,9 +35,27 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.gith
 
 ## Useful IR websites
 
+### Malware analysis and threat intelligence
+
 | Site | Description |
 |---|---|
-| TBD | TBD |
+| [ANY.RUN Sandbox](https://app.any.run) | Interactive online malware analysis sandbox for files and URLs. |
+| [ANY.RUN Threat Intelligence Lookup](https://intelligence.any.run/analysis/lookup) | Search sandbox-derived indicators (IPs, domains, hashes, and more) for threat context. |
+| [Hybrid Analysis](https://hybrid-analysis.com) | Free online malware sandbox and report search. |
+| [VirusTotal](https://www.virustotal.com/gui/home/upload) | Scan files, URLs, and hashes against many antivirus engines and reputation sources. |
+
+### Decoding and data conversion
+
+| Site | Description |
+|---|---|
+| [CyberChef](https://gchq.github.io/CyberChef/) | Browser-based tool for decoding, decrypting, parsing, and converting data. Runs locally in the browser. |
+
+### Ports and network checks
+
+| Site | Description |
+|---|---|
+| [Port Check Tool](https://www.portchecktool.com) | Check whether a TCP port is open on a host. |
+| [SpeedGuide Ports Database](https://www.speedguide.net/ports.php) | Look up which services and malware use a given port number. |
 
 ## Useful IR software
 
