@@ -25,11 +25,13 @@ KAPE_Timeline_Merge.ps1
     columns: UtcTimestamp, Source, TimestampType, Hostname, IP, KapeFolder,
     Summary, Detail, SourceFile. Hostname, IP, and KapeFolder each identify
     the computer a row came from.
-    Identity resolution per KAPE folder (first match wins):
-      Hostname: identity map CSV, RECmd ComputerName value, EvtxECmd Computer
-      IP:       identity map CSV, RECmd Tcpip interface IPs, IPv4 in folder name
+    Identity resolution per KAPE folder (best effort; first match wins):
+      Hostname: RECmd ComputerName value, EvtxECmd Computer
+      IP:       RECmd Tcpip interface IPs, IPv4 in folder name
+    KapeFolder is always the folder name and is never modified.
     Numeric browser timestamps (WebKit, PRTime, Unix) are converted to UTC.
     Timestamps with no offset are treated as UTC.
+    CSV parsing runs in parallel (one runspace per file; PowerShell 5.1+).
     Files written to the output folder:
       - Merged_Timeline.csv  Sorted timeline
       - Identity_Map.csv     Resolved Hostname/IP per KAPE folder
@@ -41,7 +43,6 @@ KAPE_Timeline_Merge.ps1
     Output: Merged_Timeline.csv, Identity_Map.csv, Step.log, Transcript_*.txt (default "$env:USERPROFILE\_IR\out")
     Admin : not required
     Dates : start is 00:00:00 UTC; end date is inclusive through 23:59:59 UTC
-    Map   : optional CSV with columns KapeFolder,Hostname,IP (overrides auto-detection)
     Limits: PECmd main and timeline CSVs together create duplicate rows;
             browser tools that export local time must be re-exported in UTC;
             RECmd-derived identity depends on the batch file covering the
@@ -100,7 +101,7 @@ function Read-UtcDate([string]$Prompt) {
 # ==============================================================================
 # SECTION 1: DATE WINDOW, SCOPE, AND PATHS
 # Prompt for the UTC date window first, then the scope (single computer or
-# group), the input and output folders, and the optional identity map.
+# group) and the input and output folders.
 # ==============================================================================
 while ($true) {
     $StartUtc = Read-UtcDate 'Start date (UTC, 00:00:00) e.g. 10/18/1986, 18-OCT-86, 10.18'
@@ -118,7 +119,6 @@ $Scope    = Read-Default 'Scope: 1 = single computer (INPUT is one KAPE folder),
 if ($Scope -ne 1) { $Scope = 2 }
 $KapeRoot = Read-Default 'INPUT folder containing KAPE CSV output (MFTECmd/EvtxECmd/PECmd/AmcacheParser/LECmd/browser/RECmd)' $DefaultInputDir
 $OutDir   = Read-Default 'OUTPUT folder for Merged_Timeline.csv, Identity_Map.csv, step log, and transcript' $DefaultOutDir
-$MapPath  = Read-Default 'Optional identity map CSV (columns KapeFolder,Hostname,IP); blank = none' ''
 $Use0x30  = Read-Default 'Include MFT $FILE_NAME (0x30) timestamps (y/n)' $false
 
 # Browser column names to match (varies by export tool)
@@ -258,7 +258,7 @@ $Counts = @{}
 # SECTION 3: DISCOVER, CLASSIFY, AND RESOLVE IDENTITY
 # Walk the input folder, sniff each CSV header to identify the parser that
 # produced it, and pull hostname and IP from RECmd output and folder names.
-# The identity map and EvtxECmd hostnames are applied in later sections.
+# EvtxECmd hostnames are applied in Section 4.
 # ==============================================================================
 $OutFile = Join-Path $OutDir 'Merged_Timeline.csv'
 $Jobs    = New-Object Collections.Generic.List[object]
@@ -314,64 +314,122 @@ foreach ($e in $Id.Values) {
 }
 #endregion
 
-#region SECTION 4: PARSE AND MERGE
+#region SECTION 4: PARSE AND MERGE (runspace pool, PS 5.1+)
 # ==============================================================================
 # SECTION 4: PARSE AND MERGE
-# For each timeline CSV, convert every timestamp column to UTC, drop values
-# outside the window, and add one timeline row per remaining timestamp.
-# EvtxECmd rows keep their own Computer value as the hostname.
+# One runspace per timeline CSV (bounded by $Throttle). Each worker converts
+# every timestamp column to UTC, drops values outside the window, and returns
+# its rows. Workers touch no shared state; identity, counts, and logging are
+# applied on the main thread after collection.
 # ==============================================================================
-$Rows = New-Object Collections.Generic.List[object]
+$Throttle = [Math]::Min([Environment]::ProcessorCount, 8)
 
-foreach ($j in ($Jobs | Where-Object { $SourceLabel.ContainsKey($_.Type) })) {
+# Session state: helper functions + read-only variables for workers
+$iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+
+foreach ($n in 'ConvertTo-UtcTimestamp','Get-First','Get-TimeColumns','Get-Text') {
+    $body = (Get-Item "function:$n").ScriptBlock.ToString()
+    $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($n, $body)))
+}
+
+$shared = @{
+    Inv = $Inv; Sty = $Sty; Epoch = $Epoch; Use0x30 = $Use0x30
+    BrowserTime = $BrowserTime; BrowserUrl = $BrowserUrl; BrowserTitle = $BrowserTitle
+    StartUtc = $StartUtc; EndExclusiveUtc = $EndExclusiveUtc; SourceLabel = $SourceLabel
+}
+foreach ($k in $shared.Keys) {
+    $iss.Variables.Add((New-Object System.Management.Automation.Runspaces.SessionStateVariableEntry($k, $shared[$k], $null)))
+}
+
+# Worker: parse one CSV, return rows
+$worker = {
+    param($j)
     $label = $SourceLabel[$j.Type]
     $tcols = @(Get-TimeColumns $j.Type $j.Cols)
     $kf    = $j.KapeFolder
-    $e     = Get-Id $kf
-    Step "$label $($j.Path)"; Write-Host "Parsing [$label] $($j.Path)"
+    $rows  = New-Object 'System.Collections.Generic.List[object]'
+    $host1 = ''
 
     Import-Csv -LiteralPath $j.Path | ForEach-Object {
         $r = $_
         $text = $null
-        # First EvtxECmd Computer value fills the folder hostname when RECmd gave none
-        if ($j.Type -eq 'Evtx' -and -not $e.Hostname -and $r.Computer) { $e.Hostname = $r.Computer; $e.HostSource = 'EvtxECmd' }
+        if ($j.Type -eq 'Evtx' -and -not $host1 -and $r.Computer) { $host1 = $r.Computer }
         foreach ($c in $tcols) {
-            # Drop timestamps outside the UTC window
             $t = ConvertTo-UtcTimestamp $r.$c
             if (-not $t -or $t -lt $StartUtc -or $t -ge $EndExclusiveUtc) { continue }
-            # Build the summary text once per source row
             if ($null -eq $text) { $text = Get-Text $j.Type $r }
-            $Rows.Add([pscustomobject]@{
+            $rows.Add([pscustomobject]@{
                 UtcTimestamp=$t.ToString('yyyy-MM-dd HH:mm:ss.fffffff', $Inv); Source=$label; TimestampType=$c
                 Hostname=$(if ($j.Type -eq 'Evtx') { $r.Computer } else { '' }); IP=''; KapeFolder=$kf
                 Summary=$text[0]; Detail=$text[1]; SourceFile=$j.Name })
-            $Counts[$label] = 1 + [int]$Counts[$label]
+        }
+    }
+    [pscustomobject]@{ Path=$j.Path; Label=$label; KapeFolder=$kf; Host=$host1; Rows=$rows }
+}
+
+# Dispatch
+$pool = [runspacefactory]::CreateRunspacePool(1, $Throttle, $iss, $Host)
+$pool.ApartmentState = 'MTA'
+$pool.Open()
+
+$todo    = @($Jobs | Where-Object { $SourceLabel.ContainsKey($_.Type) } | Sort-Object Path)
+$pending = New-Object 'System.Collections.Generic.List[object]'
+foreach ($j in $todo) {
+    $ps = [powershell]::Create()
+    $ps.RunspacePool = $pool
+    [void]$ps.AddScript($worker).AddArgument($j)
+    $pending.Add([pscustomobject]@{ PS=$ps; Handle=$ps.BeginInvoke(); Job=$j })
+}
+
+# Collect as workers finish
+$Results = New-Object 'System.Collections.Generic.List[object]'
+$total = $pending.Count; $done = 0
+try {
+    while ($pending.Count -gt 0) {
+        $finished = @($pending | Where-Object { $_.Handle.IsCompleted })
+        if (-not $finished) { Start-Sleep -Milliseconds 200; continue }
+        foreach ($p in $finished) {
+            try {
+                $out = $p.PS.EndInvoke($p.Handle)
+                foreach ($o in $out) { $Results.Add($o) }
+                foreach ($err in $p.PS.Streams.Error) { Write-Warning "$($p.Job.Path): $err" }
+            }
+            catch { Write-Warning "Worker failed for $($p.Job.Path): $($_.Exception.Message)" }
+            finally { $p.PS.Dispose(); [void]$pending.Remove($p) }
+            $done++
+            Write-Progress -Activity 'Parsing CSVs' -Status "$done / $total" -PercentComplete (100 * $done / $total)
+            Write-Host "Parsed [$($p.Job.Type)] $($p.Job.Path)"
         }
     }
 }
+finally {
+    foreach ($p in $pending) { try { $p.PS.Stop(); $p.PS.Dispose() } catch {} }
+    $pool.Close(); $pool.Dispose()
+    Write-Progress -Activity 'Parsing CSVs' -Completed
+}
+
+# Single-threaded merge: rows, Evtx hostname fallback, counts, step log
+$Rows = New-Object Collections.Generic.List[object]
+foreach ($res in ($Results | Sort-Object Path)) {
+    Step "$($res.Label) $($res.Path) rows=$($res.Rows.Count)"
+    $e = Get-Id $res.KapeFolder
+    if ($res.Host -and -not $e.Hostname) { $e.Hostname = $res.Host; $e.HostSource = 'EvtxECmd' }
+    $Rows.AddRange($res.Rows)
+    $Counts[$res.Label] = $res.Rows.Count + [int]$Counts[$res.Label]
+}
 #endregion
 
-#region SECTION 5: IDENTITY MAP, SORT, EXPORT, AND SUMMARY
+#region SECTION 5: IDENTITY, SORT, EXPORT, AND SUMMARY
 # ==============================================================================
-# SECTION 5: IDENTITY MAP, SORT, EXPORT, AND SUMMARY
-# Apply the optional identity map, fill Hostname and IP on every row, write
+# SECTION 5: IDENTITY, SORT, EXPORT, AND SUMMARY
+# Fill Hostname and IP on every row from the best-effort identity, write
 # Identity_Map.csv and Merged_Timeline.csv, show the counts, and close the
 # transcript.
 # ==============================================================================
-# Map file overrides auto-detected values for the KAPE folders it lists
-if ($MapPath) {
-    foreach ($m in (Import-Csv -LiteralPath $MapPath)) {
-        if (-not $m.KapeFolder -or -not $Id[$m.KapeFolder]) { Write-Warning "Map entry not matched to a KAPE folder: $($m.KapeFolder)"; continue }
-        $e = $Id[$m.KapeFolder]
-        if ($m.Hostname) { $e.Hostname = $m.Hostname.Trim(); $e.HostSource = 'Map' }
-        if ($m.IP)       { $e.IP = $m.IP.Trim();             $e.IPSource   = 'Map' }
-    }
-}
-
-# Fill identity on every row; Evtx rows keep their own Computer unless the map set one
+# Fill identity on every row; Evtx rows keep their own Computer value
 foreach ($row in $Rows) {
     $e = $Id[$row.KapeFolder]
-    if ($e.HostSource -eq 'Map' -or -not $row.Hostname) { $row.Hostname = $e.Hostname }
+    if (-not $row.Hostname) { $row.Hostname = $e.Hostname }
     $row.IP = $e.IP
 }
 
