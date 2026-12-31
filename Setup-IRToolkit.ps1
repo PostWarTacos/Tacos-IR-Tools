@@ -92,8 +92,8 @@ Write-Host "========================================" -ForegroundColor Cyan
 Write-Host
 
 Write-Host "[*] Gathering configuration..." -ForegroundColor Cyan
-$DefaultIRDir = Join-Path $env:USERPROFILE '_IR'
-$DefaultIRToolsDir = Join-Path $env:USERPROFILE '_IR-Tools'
+$DefaultIRDir = "$env:USERPROFILE\_IR"
+$DefaultIRToolsDir = "$env:USERPROFILE\_IR-Tools"
 
 $IRDir           = Read-Default 'Where do you want your IR directory to live?'        $DefaultIRDir
 $IRToolsRoot     = Read-Default 'Where do you want your IR tools directory to live?'  $DefaultIRToolsDir
@@ -204,6 +204,7 @@ Write-Host "[*] Creating directory structure..." -ForegroundColor Cyan
 
 $DirsToCreate = [System.Collections.Generic.List[string]]::new()
 $DirsToCreate.Add($IRDir)
+$DirsToCreate.Add("$IRDir\KAPES")
 if ($GetZimmerman -or $GetSysinternals -or $GetIRTools -or $GetNotepadPP -or $GetTrilium -or $GetForhuntViewer -or $GetHindsight -or $GetWireshark) { $DirsToCreate.Add($IRToolsRoot) }
 if ($GetIRTools)       { $DirsToCreate.Add($IRToolsDir) }
 if ($GetSysinternals)  { $DirsToCreate.Add($SysinternalsDir) }

@@ -58,7 +58,7 @@ $DefaultInputDir   = "$env:USERPROFILE\_IR\KAPES"
 $DefaultOutDir     = "$env:USERPROFILE\_IR\out"
 $DefaultScriptsDir = $PSScriptRoot
 
-$IocListPath       = Read-Default 'IOC file (one IOC per line, # = comment)'                              'D:\IR\iocs.txt'
+$IocListPath       = Read-Default 'IOC file (one IOC per line, # = comment)'                              'C:\Users\APSCNLAN\_IR\iocs.txt'
 $SearchRoot        = Read-Default 'INPUT folder to search recursively'                                    $DefaultInputDir
 $OutDir            = Read-Default 'OUTPUT folder for the consolidated report'                             $DefaultOutDir
 $ScriptsDir        = Read-Default 'Folder containing the Tacos-IR-Tools scripts'                          $DefaultScriptsDir

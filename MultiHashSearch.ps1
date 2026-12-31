@@ -41,10 +41,11 @@ function Read-Default {
     return $r
 }
 
+$DefaultRoot     = "$env:USERPROFILE\_IR\"
 $DefaultInputDir = "$env:USERPROFILE\_IR\KAPES"
 $DefaultOutDir   = "$env:USERPROFILE\_IR\out"
 
-$HashListPath      = Read-Default 'Hash list file (one hash per line, # = comment)'                       'D:\IR\hashes.txt'
+$HashListPath      = Read-Default 'Hash list file (one hash per line, # = comment)'                       "$DefaultRoot\hashes.txt"
 $SearchRoot        = Read-Default 'INPUT folder to hash recursively'                                      $DefaultInputDir
 $OutDir            = Read-Default "OUTPUT folder for match CSVs ('none' = no CSV)"                        $DefaultOutDir
 $HashAlgorithm     = Read-Default 'Hash algorithm: Auto (detect by hash length), MD5, SHA1, SHA256, SHA384, SHA512' 'Auto'
